@@ -69,6 +69,7 @@ pub enum FsError {
     DirectoryNotEmpty,
     Busy,
     InvalidMove,
+    PermissionDenied,
     Corrupt,
 }
 
@@ -91,6 +92,7 @@ impl FsError {
             FsError::DirectoryNotEmpty => "directory is not empty",
             FsError::Busy => "directory is in use",
             FsError::InvalidMove => "cannot move a folder into itself",
+            FsError::PermissionDenied => "permission denied",
             FsError::Corrupt => "filesystem is corrupt",
         }
     }
@@ -456,6 +458,9 @@ pub fn init() {
 
 /// Format the RSFS partition, erasing all files.
 pub fn format() -> Result<(), FsError> {
+    if crate::users::current_uid() != 0 {
+        return Err(FsError::PermissionDenied);
+    }
     let mut st = FS.lock();
     let (start, total) = if st.mounted {
         (st.part_start, st.total_blocks)
@@ -790,6 +795,7 @@ fn next_component<'a>(path: &'a str, pos: &mut usize) -> Option<&'a str> {
 }
 
 fn step_dir_locked(st: &FsState, from: u32, comp: &str) -> Result<u32, FsError> {
+    require_dir_access_locked(st, from, 0o1)?;
     if comp == "." {
         return Ok(from);
     }
@@ -811,6 +817,7 @@ fn resolve_dir_locked(st: &FsState, path: &str) -> Result<u32, FsError> {
     while let Some(comp) = next_component(path, &mut pos) {
         cur = step_dir_locked(st, cur, comp)?;
     }
+    require_dir_access_locked(st, cur, 0o1)?;
     Ok(cur)
 }
 
@@ -834,6 +841,7 @@ fn resolve_parent_locked(
         return Err(FsError::InvalidName);
     }
     let (name, len) = parse_name(leaf)?;
+    require_dir_access_locked(st, parent, 0o1)?;
     Ok((parent, name, len))
 }
 
@@ -872,6 +880,35 @@ fn dir_result_locked(st: &FsState, id: u32) -> Result<(Option<usize>, FileInfo),
     Ok((Some(idx), info))
 }
 
+fn check_access(info: &FileInfo, requested: u16) -> Result<(), FsError> {
+    let uid = crate::users::current_uid();
+    if uid == 0 {
+        return Ok(());
+    }
+    let gid = crate::users::current_gid();
+    let shift = if uid == info.uid {
+        6
+    } else if gid == info.gid {
+        3
+    } else {
+        0
+    };
+    if (info.mode >> shift) & requested == requested {
+        Ok(())
+    } else {
+        Err(FsError::PermissionDenied)
+    }
+}
+
+fn require_dir_access_locked(st: &FsState, id: u32, requested: u16) -> Result<(), FsError> {
+    let (_, info) = dir_result_locked(st, id)?;
+    check_access(&info, requested)
+}
+
+fn require_parent_write_locked(st: &FsState, id: u32) -> Result<(), FsError> {
+    require_dir_access_locked(st, id, 0o3)
+}
+
 fn resolve_existing_locked(st: &FsState, path: &str) -> Result<(Option<usize>, FileInfo), FsError> {
     check_path_len(path)?;
     let mut cur = if path.starts_with('/') { 0 } else { st.cwd };
@@ -885,16 +922,20 @@ fn resolve_existing_locked(st: &FsState, path: &str) -> Result<(Option<usize>, F
     }
     let Some((parent, leaf)) = pending else {
         let id = if path.starts_with('/') { 0 } else { st.cwd };
+        require_dir_access_locked(st, id, 0o1)?;
         return dir_result_locked(st, id);
     };
     if leaf == "." {
+        require_dir_access_locked(st, parent, 0o1)?;
         return dir_result_locked(st, parent);
     }
     if leaf == ".." {
+        require_dir_access_locked(st, parent, 0o1)?;
         let id = parent_of_dir_locked(st, parent);
         return dir_result_locked(st, id);
     }
     let (name, len) = parse_name(leaf)?;
+    require_dir_access_locked(st, parent, 0o1)?;
     let (idx, info) = find_child_locked(st, parent, &name[..len])?
         .ok_or(FsError::NotFound)?;
     Ok((Some(idx), info))
@@ -1043,6 +1084,15 @@ fn write_data_locked(st: &mut FsState, data: &[u8]) -> Result<u32, FsError> {
 
 /// Create or overwrite a file with `data` at `path` (relative to cwd or `/...`).
 pub fn write_file(path: &str, data: &[u8]) -> Result<(), FsError> {
+    write_file_impl(path, data, false)
+}
+
+/// Write kernel-owned metadata files without exposing their contents to users.
+pub fn write_file_kernel(path: &str, data: &[u8]) -> Result<(), FsError> {
+    write_file_impl(path, data, true)
+}
+
+fn write_file_impl(path: &str, data: &[u8], kernel: bool) -> Result<(), FsError> {
     if data.len() > u32::MAX as usize {
         return Err(FsError::NoSpace);
     }
@@ -1051,10 +1101,16 @@ pub fn write_file(path: &str, data: &[u8]) -> Result<(), FsError> {
         return Err(FsError::NotMounted);
     }
     let (parent, name_arr, name_len) = resolve_parent_locked(&st, path)?;
+    if !kernel {
+        require_parent_write_locked(&st, parent)?;
+    }
     let existing = find_child_locked(&st, parent, &name_arr[..name_len])?;
     if let Some((_, old)) = existing {
         if old.is_dir {
             return Err(FsError::IsDirectory);
+        }
+        if !kernel {
+            check_access(&old, 0o2)?;
         }
     }
     let first_new = write_data_locked(&mut st, data)?;
@@ -1062,7 +1118,7 @@ pub fn write_file(path: &str, data: &[u8]) -> Result<(), FsError> {
     let (year, month, day, hour, minute, second) = now_parts();
     let (old_mode, old_uid, old_gid) = match &existing {
         Some((_, old)) => (old.mode, old.uid, old.gid),
-        None => (0o644, 0, 0),
+        None => (0o644, crate::users::current_uid(), crate::users::current_gid()),
     };
     let info = FileInfo {
         name: name_arr,
@@ -1120,6 +1176,7 @@ pub fn touch(path: &str) -> Result<(), FsError> {
     let (year, month, day, hour, minute, second) = now_parts();
     match resolve_existing_locked(&st, path) {
         Ok((Some(idx), mut info)) => {
+            check_access(&info, 0o2)?;
             info.year = year;
             info.month = month;
             info.day = day;
@@ -1134,6 +1191,7 @@ pub fn touch(path: &str) -> Result<(), FsError> {
         }
         Err(FsError::NotFound) => {
             let (parent, name_arr, name_len) = resolve_parent_locked(&st, path)?;
+            require_parent_write_locked(&st, parent)?;
             let idx = find_free_slot_locked(&st)?
                 .ok_or(FsError::DirectoryFull)?;
             let info = FileInfo {
@@ -1151,8 +1209,8 @@ pub fn touch(path: &str) -> Result<(), FsError> {
                 minute,
                 second,
                 mode: 0o644,
-                uid: 0,
-                gid: 0,
+                uid: crate::users::current_uid(),
+                gid: crate::users::current_gid(),
             };
             write_entry_locked(&mut st, idx, Some(&info))?;
         }
@@ -1227,11 +1285,21 @@ pub fn read_with<F: FnMut(&[u8])>(path: &str, f: F) -> Result<u32, FsError> {
     if info.is_dir {
         return Err(FsError::IsDirectory);
     }
+    check_access(&info, 0o4)?;
     read_file_locked(&st, &info, f)
 }
 
 /// Read a file into a heap buffer.
 pub fn read_vec(path: &str) -> Result<Vec<u8>, FsError> {
+    read_vec_impl(path, false)
+}
+
+/// Read kernel-owned metadata files without applying user file permissions.
+pub fn read_vec_kernel(path: &str) -> Result<Vec<u8>, FsError> {
+    read_vec_impl(path, true)
+}
+
+fn read_vec_impl(path: &str, kernel: bool) -> Result<Vec<u8>, FsError> {
     let st = FS.lock();
     if !st.mounted {
         return Err(FsError::NotMounted);
@@ -1239,6 +1307,9 @@ pub fn read_vec(path: &str) -> Result<Vec<u8>, FsError> {
     let (_, info) = resolve_existing_locked(&st, path)?;
     if info.is_dir {
         return Err(FsError::IsDirectory);
+    }
+    if !kernel {
+        check_access(&info, 0o4)?;
     }
     let mut out = Vec::new();
     out.try_reserve_exact(info.size as usize)
@@ -1258,6 +1329,7 @@ pub fn delete(path: &str) -> Result<(), FsError> {
         return Err(FsError::IsDirectory);
     }
     let idx = idx_opt.ok_or(FsError::Corrupt)?;
+    require_parent_write_locked(&st, info.parent)?;
     // Remove the directory entry first so the file is unreachable even if a
     // crash happens before its blocks are freed.
     write_entry_locked(&mut st, idx, None)?;
@@ -1316,6 +1388,7 @@ fn mkdir_child_locked(
     if !dir_is_live_locked(st, parent) {
         return Err(FsError::NotDirectory);
     }
+    require_parent_write_locked(st, parent)?;
     if find_child_locked(st, parent, &name_arr[..name_len])?.is_some() {
         return Err(FsError::AlreadyExists);
     }
@@ -1336,8 +1409,8 @@ fn mkdir_child_locked(
         minute,
         second,
         mode: 0o755,
-        uid: 0,
-        gid: 0,
+        uid: crate::users::current_uid(),
+        gid: crate::users::current_gid(),
     };
     write_entry_locked(st, idx, Some(&info))?;
     let _ = ata::flush_cache();
@@ -1361,6 +1434,7 @@ pub fn mkdir_in(parent: u32, name: &str) -> Result<u32, FsError> {
     if !st.mounted {
         return Err(FsError::NotMounted);
     }
+    require_parent_write_locked(&st, parent)?;
     mkdir_child_locked(&mut st, parent, name_arr, name_len)
 }
 
@@ -1376,6 +1450,7 @@ pub fn mkdir_all(path: &str) -> Result<u32, FsError> {
     let mut pos = 0usize;
     let mut saw_component = false;
     while let Some(comp) = next_component(path, &mut pos) {
+        require_dir_access_locked(&st, cur, 0o1)?;
         saw_component = true;
         if comp == "." {
             continue;
@@ -1413,6 +1488,7 @@ pub fn rmdir(path: &str) -> Result<(), FsError> {
     }
     let idx = idx_opt.ok_or(FsError::Busy)?; // never remove the root
     let id = idx as u32 + 1;
+    require_parent_write_locked(&st, info.parent)?;
     if is_descendant_locked(&st, id, st.cwd) {
         return Err(FsError::Busy);
     }
@@ -1480,6 +1556,7 @@ pub fn list_dir_id<F: FnMut(&FileInfo)>(id: u32, mut f: F) -> Result<u32, FsErro
     if !dir_is_live_locked(&st, id) {
         return Err(FsError::NotFound);
     }
+    require_dir_access_locked(&st, id, 0o5)?;
     list_dir_locked(&st, id, &mut f)
 }
 
@@ -1509,6 +1586,7 @@ pub fn list_path<F: FnMut(&FileInfo)>(path: &str, f: F) -> Result<u32, FsError> 
         return Err(FsError::NotMounted);
     }
     let id = resolve_dir_locked(&st, path)?;
+    require_dir_access_locked(&st, id, 0o5)?;
     let mut f = f;
     list_dir_locked(&st, id, &mut f)
 }
@@ -1544,6 +1622,7 @@ pub fn rename(old: &str, new: &str) -> Result<(), FsError> {
     }
     let (old_idx_opt, old_info) = resolve_existing_locked(&st, old)?;
     let old_idx = old_idx_opt.ok_or(FsError::Busy)?; // never move the root
+    require_parent_write_locked(&st, old_info.parent)?;
     let old_id = old_idx as u32 + 1;
 
     // `mv dir dir` and similar exact self-references are no-ops.
@@ -1555,6 +1634,7 @@ pub fn rename(old: &str, new: &str) -> Result<(), FsError> {
 
     let (dest_parent, new_arr, new_len) =
         resolve_dest_locked(&st, new, &old_info.name[..old_info.name_len], old_info.name_len)?;
+    require_parent_write_locked(&st, dest_parent)?;
 
     if old_info.is_dir && is_descendant_locked(&st, old_id, dest_parent) {
         return Err(FsError::InvalidMove);
@@ -1568,6 +1648,7 @@ pub fn rename(old: &str, new: &str) -> Result<(), FsError> {
         if old_info.is_dir || existing_info.is_dir {
             return Err(FsError::AlreadyExists);
         }
+        check_access(&existing_info, 0o2)?;
     }
 
     let mut updated = old_info;
@@ -1605,6 +1686,10 @@ pub fn set_metadata(path: &str, mode: Option<u16>, uid: Option<u32>, gid: Option
     }
     let (idx_opt, mut info) = resolve_existing_locked(&st, path)?;
     if let Some(idx) = idx_opt {
+        let actor = crate::users::current_uid();
+        if actor != 0 && (actor != info.uid || uid.is_some() || gid.is_some()) {
+            return Err(FsError::PermissionDenied);
+        }
         if let Some(m) = mode { info.mode = m & 0o7777; }
         if let Some(u) = uid { info.uid = u; }
         if let Some(g) = gid { info.gid = g; }
@@ -1631,9 +1716,11 @@ pub fn copy_file(src: &str, dst: &str) -> Result<(), FsError> {
         return Err(FsError::IsDirectory);
     }
     let src_idx = src_idx_opt.ok_or(FsError::Corrupt)?;
+    check_access(&info, 0o4)?;
     let (dest_parent, dst_arr, dst_len) =
         resolve_dest_locked(&st, dst, &info.name[..info.name_len], info.name_len)?;
     let existing = find_child_locked(&st, dest_parent, &dst_arr[..dst_len])?;
+    require_parent_write_locked(&st, dest_parent)?;
     if let Some((idx, existing_info)) = existing {
         if idx == src_idx {
             return Ok(());
@@ -1641,6 +1728,7 @@ pub fn copy_file(src: &str, dst: &str) -> Result<(), FsError> {
         if existing_info.is_dir {
             return Err(FsError::AlreadyExists);
         }
+        check_access(&existing_info, 0o2)?;
     }
 
     let mut first_new = 0u32;
@@ -1745,6 +1833,10 @@ pub fn copy_file(src: &str, dst: &str) -> Result<(), FsError> {
     }
 
     let (year, month, day, hour, minute, second) = now_parts();
+    let (new_mode, new_uid, new_gid) = match &existing {
+        Some((_, old)) => (old.mode, old.uid, old.gid),
+        None => (info.mode, crate::users::current_uid(), crate::users::current_gid()),
+    };
     let new_info = FileInfo {
         name: dst_arr,
         name_len: dst_len,
@@ -1759,9 +1851,9 @@ pub fn copy_file(src: &str, dst: &str) -> Result<(), FsError> {
         hour,
         minute,
         second,
-        mode: info.mode,
-        uid: info.uid,
-        gid: info.gid,
+        mode: new_mode,
+        uid: new_uid,
+        gid: new_gid,
     };
     let idx = match existing {
         Some((idx, _)) => idx,

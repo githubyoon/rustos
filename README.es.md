@@ -338,10 +338,10 @@ implementaciones de coreutils.
 `groups`, `head`, `hostid`, `hostname`, `id`, `install`, `join`, `kill`,
 `link`, `ln`, `logname`, `ls`, `md5sum`, `mkdir`, `mkfifo`, `mknod`,
 `mktemp`, `mv`, `nice`, `nl`, `nohup`, `nproc`, `numfmt`, `od`, `paste`,
-`pathchk`, `pinky`, `pr`, `printenv`, `printf`, `ptx`, `pwd`, `readlink`,
+`pathchk`, `passwd`, `pinky`, `pr`, `printenv`, `printf`, `ptx`, `pwd`, `readlink`,
 `realpath`, `rm`, `rmdir`, `runcon`, `seq`, `sha1sum`, `sha224sum`,
 `sha256sum`, `sha384sum`, `sha512sum`, `shred`, `shuf`, `sleep`, `sort`,
-`split`, `stat`, `stdbuf`, `stty`, `sum`, `sync`, `tac`, `tail`, `tee`,
+`split`, `stat`, `stdbuf`, `stty`, `sum`, `su`, `sync`, `tac`, `tail`, `tee`,
 `test`, `time`, `timeout`, `touch`, `tr`, `true`, `truncate`, `tsort`,
 `tty`, `uname`, `unexpand`, `uniq`, `unlink`, `uptime`, `useradd`, `users`, `vdir`,
 `wc`, `who`, `whoami`, `yes`.
@@ -349,7 +349,7 @@ implementaciones de coreutils.
 
 Los comandos compatibles con GNU coreutils están integrados en el kernel Rust `no_std` bajo `src/coreutils/`. La compatibilidad depende del comando y de sus opciones; no están disponibles las funciones que el entorno bare metal aún no ofrece, como control de procesos, enlaces simbólicos, nodos de dispositivo y contextos SELinux.
 
-En el primer arranque con un volumen RSFS vacío aparece una pantalla para definir la contraseña de root y crear la primera cuenta. Las cuentas y los hashes de contraseña con sal se guardan en `/etc/passwd`. El sistema inicia la sesión como root. Añada cuentas con `useradd [-m] [-u UID] [-g GID] NAME`; `-m` crea `/home/NAME`. Se guardan los UID/GID de cuentas y archivos, pero todavía no se implementan el cambio de usuario ni la aplicación de permisos entre usuarios.
+En el primer arranque con RSFS vacío se define la contraseña de root y se crea la primera cuenta. Las cuentas y los hashes con sal se guardan en `/etc/passwd` con modo `0600`. El sistema inicia como root. Añada cuentas con `useradd [-m] [-u UID] [-g GID] NAME`; las cuentas nuevas quedan bloqueadas hasta que root configure una contraseña con `passwd NAME`. `su NAME` cambia la cuenta de la shell: root puede hacerlo sin contraseña y los demás deben autenticarse. RSFS aplica permisos de lectura/escritura y búsqueda de directorios según propietario, grupo y otros; root omite estas comprobaciones. El contexto de cuenta vive en el kernel y no aísla procesos ni protege frente al código del kernel o al acceso físico al disco.
 
 `grep` admite expresiones regulares básicas (`.`, `*`, `^`, `$`) y opciones comunes como
 `-i`, `-v`, `-n`, `-c`, `-l`, `-F`, `-x` y `-w`. `tr` admite rangos de bytes,

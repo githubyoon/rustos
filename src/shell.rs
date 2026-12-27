@@ -10,11 +10,49 @@ use spin::Mutex;
 /// Print the shell prompt, including the current RSFS directory.
 fn print_prompt_now() {
     match crate::rsfs::cwd_path() {
-        Ok(p) if p != "/" => kprint!("rustos{}> ", p),
-        _ => kprint!("rustos> "),
+        Ok(p) if p != "/" => kprint!("{}@rustos:{}$ ", crate::users::current_name(), p),
+        _ => kprint!("{}@rustos:/$ ", crate::users::current_name()),
     }
 }
-const LINE_MAX: usize = 128;
+
+/// Read an interactive password without echoing its contents to the console.
+pub(crate) fn read_secret(prompt: &str) -> Option<String> {
+    kprint!("{}", prompt);
+    let mut secret = String::new();
+    loop {
+        if let Some(c) = crate::keyboard::pop().or_else(crate::serial::try_read) {
+            match c {
+                b'\r' | b'\n' => {
+                    kprintln!("");
+                    return Some(secret);
+                }
+                3 | 0x1B => {
+                    kprintln!("^C");
+                    return None;
+                }
+                8 | 0x7F => {
+                    if secret.pop().is_some() {
+                        kprint!("\x08 \x08");
+                    }
+                }
+                0x15 => {
+                    for _ in 0..secret.len() {
+                        kprint!("\x08 \x08");
+                    }
+                    secret.clear();
+                }
+                b if (0x20..0x7F).contains(&b) && secret.len() < 64 => {
+                    secret.push(b as char);
+                    kprint!("*");
+                }
+                _ => {}
+            }
+        } else {
+            x86_64::instructions::interrupts::enable_and_hlt();
+        }
+    }
+}
+const LINE_MAX: usize = 512;
 const HISTORY_MAX: usize = 16;
 const TAB_WIDTH: usize = 4;
 
@@ -509,7 +547,7 @@ fn coreutils_group(command: &str) -> &'static str {
         "text"
     } else if matches!(command, "arch" | "date" | "env" | "expr" | "factor" | "false" | "hostid" | "hostname" | "nproc" | "numfmt" | "printf" | "seq" | "shuf" | "sleep" | "sync" | "time" | "true" | "tty" | "uname" | "uptime" | "yes") {
         "system"
-    } else if matches!(command, "groups" | "id" | "logname" | "pinky" | "printenv" | "useradd" | "users" | "who" | "whoami") {
+    } else if matches!(command, "groups" | "id" | "logname" | "passwd" | "pinky" | "printenv" | "su" | "useradd" | "users" | "who" | "whoami") {
         "users"
     } else {
         "other"
@@ -588,12 +626,22 @@ fn print_one_command(command: &str) {
         }
         "chown" | "chgrp" => {
             kprintln!("{} OWNER FILE...", command);
-            kprintln!("  Set RSFS owner metadata. Account switching and permission enforcement are not implemented.");
+            kprintln!("  Set RSFS owner metadata; only root may change ownership.");
             return;
         }
         "useradd" => {
             kprintln!("useradd [-m] [-u UID] [-g GID] USER");
             kprintln!("  Add a local account; -m creates its home directory.");
+            return;
+        }
+        "passwd" => {
+            kprintln!("passwd [USER]");
+            kprintln!("  Change your password; root may change any account password.");
+            return;
+        }
+        "su" => {
+            kprintln!("su [USER]");
+            kprintln!("  Switch the shell account; defaults to root.");
             return;
         }
         "id" => {
@@ -761,6 +809,32 @@ fn split_pipeline(line: &str) -> alloc::vec::Vec<&str> {
     stages
 }
 
+fn split_commands(line: &str) -> alloc::vec::Vec<&str> {
+    let mut commands = alloc::vec::Vec::new();
+    let bytes = line.as_bytes();
+    let mut start = 0usize;
+    let mut quote = 0u8;
+    let mut escaped = false;
+    for (i, &b) in bytes.iter().enumerate() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if quote != b'\'' && b == b'\\' {
+            escaped = true;
+        } else if quote == 0 && (b == b'\'' || b == b'"') {
+            quote = b;
+        } else if quote != 0 && b == quote {
+            quote = 0;
+        } else if quote == 0 && b == b';' {
+            commands.push(line[start..i].trim());
+            start = i + 1;
+        }
+    }
+    commands.push(line[start..].trim());
+    commands
+}
+
 struct Redirect {
     input: Option<String>,
     output: Option<String>,
@@ -897,6 +971,18 @@ fn execute_stage(stage: &str, history: &History, pipe_in: Option<alloc::vec::Vec
 }
 
 fn execute(line: &str, history: &History) {
+    for command in split_commands(line.trim()) {
+        if command.is_empty() {
+            continue;
+        }
+        execute_pipeline(command, history);
+        if pending_save() {
+            break;
+        }
+    }
+}
+
+fn execute_pipeline(line: &str, history: &History) {
     let stages = split_pipeline(line.trim());
     if stages.len() <= 1 {
         execute_stage(line.trim(), history, None, false);

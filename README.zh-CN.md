@@ -279,10 +279,10 @@ Shell 还提供 GNU coreutils 兼容命令。与现有 shell 命令同名的 —
 `groups`, `head`, `hostid`, `hostname`, `id`, `install`, `join`, `kill`,
 `link`, `ln`, `logname`, `ls`, `md5sum`, `mkdir`, `mkfifo`, `mknod`,
 `mktemp`, `mv`, `nice`, `nl`, `nohup`, `nproc`, `numfmt`, `od`, `paste`,
-`pathchk`, `pinky`, `pr`, `printenv`, `printf`, `ptx`, `pwd`, `readlink`,
+`pathchk`, `passwd`, `pinky`, `pr`, `printenv`, `printf`, `ptx`, `pwd`, `readlink`,
 `realpath`, `rm`, `rmdir`, `runcon`, `seq`, `sha1sum`, `sha224sum`,
 `sha256sum`, `sha384sum`, `sha512sum`, `shred`, `shuf`, `sleep`, `sort`,
-`split`, `stat`, `stdbuf`, `stty`, `sum`, `sync`, `tac`, `tail`, `tee`,
+`split`, `stat`, `stdbuf`, `stty`, `sum`, `su`, `sync`, `tac`, `tail`, `tee`,
 `test`, `time`, `timeout`, `touch`, `tr`, `true`, `truncate`, `tsort`,
 `tty`, `uname`, `unexpand`, `uniq`, `unlink`, `uptime`, `useradd`, `users`, `vdir`,
 `wc`, `who`, `whoami`, `yes`.
@@ -290,7 +290,7 @@ Shell 还提供 GNU coreutils 兼容命令。与现有 shell 命令同名的 —
 
 GNU coreutils 兼容命令以内置 `no_std` Rust 内核代码的形式位于 `src/coreutils/`。不同命令和选项的兼容程度不同；当前裸机环境不具备的进程控制、符号链接、设备节点和 SELinux 上下文功能不可用。
 
-首次使用空白 RSFS 分区启动时，会显示设置界面，要求设置 root 密码并创建第一个用户。账户和加盐密码哈希保存在 `/etc/passwd`。系统以 root 会话启动。使用 `useradd [-m] [-u UID] [-g GID] NAME` 添加账户；`-m` 会创建 `/home/NAME`。账户及文件的 UID/GID 会持久保存，但用户切换和用户之间的权限强制尚未实现。
+首次使用空白 RSFS 分区启动时会设置 root 密码并创建第一个用户。账户和加盐密码哈希保存在权限为 `0600` 的 `/etc/passwd`。系统以 root 会话启动。使用 `useradd [-m] [-u UID] [-g GID] NAME` 添加账户；新账户在 root 使用 `passwd NAME` 设置密码前处于锁定状态。`su NAME` 可切换 shell 账户；root 无需密码，其他账户需要验证。RSFS 会对文件读写和目录搜索应用所有者/组/其他权限，root 可绕过检查。这是内核中的账户上下文，不提供进程隔离，也不能防范内核代码或直接读取磁盘的访问。
 
 `grep` 支持基本正则表达式 (`.`, `*`, `^`, `$`) 和常见选项如 `-i`, `-v`, `-n`,
 `-c`, `-l`, `-F`, `-x`, `-w`。`tr` 支持字节范围、转换、删除和压缩；`tee` 将管道

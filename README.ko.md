@@ -301,10 +301,10 @@ GUI에서도 키보드(PS/2)와 시리얼 입력은 모두 같은 셸로 들어�
 `groups`, `head`, `hostid`, `hostname`, `id`, `install`, `join`, `kill`,
 `link`, `ln`, `logname`, `ls`, `md5sum`, `mkdir`, `mkfifo`, `mknod`,
 `mktemp`, `mv`, `nice`, `nl`, `nohup`, `nproc`, `numfmt`, `od`, `paste`,
-`pathchk`, `pinky`, `pr`, `printenv`, `printf`, `ptx`, `pwd`, `readlink`,
+`pathchk`, `passwd`, `pinky`, `pr`, `printenv`, `printf`, `ptx`, `pwd`, `readlink`,
 `realpath`, `rm`, `rmdir`, `runcon`, `seq`, `sha1sum`, `sha224sum`,
 `sha256sum`, `sha384sum`, `sha512sum`, `shred`, `shuf`, `sleep`, `sort`,
-`split`, `stat`, `stdbuf`, `stty`, `sum`, `sync`, `tac`, `tail`, `tee`,
+`split`, `stat`, `stdbuf`, `stty`, `sum`, `su`, `sync`, `tac`, `tail`, `tee`,
 `test`, `time`, `timeout`, `touch`, `tr`, `true`, `truncate`, `tsort`,
 `tty`, `uname`, `unexpand`, `uniq`, `unlink`, `uptime`, `useradd`, `users`, `vdir`,
 `wc`, `who`, `whoami`, `yes`.
@@ -312,7 +312,7 @@ GUI에서도 키보드(PS/2)와 시리얼 입력은 모두 같은 셸로 들어�
 
 GNU coreutils 호환 명령은 `src/coreutils/` 아래 `no_std` Rust 커널 내장 기능으로 제공됩니다. 명령과 옵션에 따라 호환 범위가 다르며, 프로세스 제어·심볼릭 링크·장치 노드·SELinux 컨텍스트처럼 현재 베어메탈 환경에서 제공하지 않는 기능은 지원되지 않습니다.
 
-RSFS가 비어 있는 상태로 처음 부팅하면 root 비밀번호와 첫 사용자 계정을 설정하는 화면이 표시됩니다. 계정과 salted 비밀번호 해시는 `/etc/passwd`에 저장됩니다. 시스템은 root 세션으로 시작하며 `useradd [-m] [-u UID] [-g GID] 이름`으로 계정을 추가할 수 있습니다. `-m`은 `/home/이름`을 만듭니다. 계정 및 파일의 UID/GID는 저장되지만 사용자 전환과 사용자 간 권한 강제는 아직 구현되지 않았습니다.
+비어 있는 RSFS로 처음 부팅하면 root 비밀번호와 첫 사용자 계정을 설정합니다. 계정과 salt가 적용된 비밀번호 해시는 권한 `0600`인 `/etc/passwd`에 저장됩니다. 부팅 후에는 root 세션으로 시작합니다. `useradd [-m] [-u UID] [-g GID] 이름`으로 계정을 추가하며, 새 계정은 root가 `passwd 이름`으로 비밀번호를 설정할 때까지 잠깁니다. `su 이름`은 셸 계정을 전환합니다(root는 비밀번호 없이 전환 가능, 다른 계정은 인증 필요). `passwd`는 현재 계정의 비밀번호를 바꾸고 root는 다른 계정도 변경할 수 있습니다. RSFS는 파일 읽기/쓰기와 디렉터리 탐색에 소유자·그룹·기타 권한 비트를 적용하며 root는 이를 우회합니다. 이는 커널 내부의 계정 문맥이며 프로세스 격리가 아니므로 커널 코드나 디스크에 대한 보안 경계는 아닙니다.
 
 `grep` supports basic regular expressions (`.`, `*`, `^`, `$`) and common options
 such as `-i`, `-v`, `-n`, `-c`, `-l`, `-F`, `-x`, and `-w`. `tr` supports byte
@@ -322,6 +322,7 @@ supports `if=`, `of=`, `bs=`, `count=`, and `skip=`.
 
 명령 출력은 파이프로 다음 명령에 전달할 수 있습니다. 예: `cat notes.txt | sort | uniq` 또는
 `echo hello world | wc`. 파일을 인자로 지정하지 않은 텍스트 명령은 파이프 입력을 읽습니다.
+셸은 최대 512자 명령 줄과 따옴표 밖의 `;`를 이용한 순차 실행을 지원합니다.
 셸은 RSFS 파일 리다이렉션도 지원합니다: `ls -l > out.txt`, `echo more >> out.txt`,
 `wc -l < out.txt` (파이프와 함께 사용 가능: `cat a.txt | sort > sorted.txt`).
 따옴표 안의 `|`, `<`, `>`는 일반 문자로 취급됩니다.

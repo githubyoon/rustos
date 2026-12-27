@@ -7,11 +7,11 @@
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
-
-use spin::Mutex;
+use core::sync::atomic::{AtomicU32, Ordering};
 
 const DB_PATH: &str = "/etc/passwd";
-static CURRENT_UID: Mutex<u32> = Mutex::new(0);
+static CURRENT_UID: AtomicU32 = AtomicU32::new(0);
+static CURRENT_GID: AtomicU32 = AtomicU32::new(0);
 
 #[derive(Clone)]
 pub struct Account {
@@ -70,11 +70,11 @@ fn serialize(accounts: &[Account]) -> Vec<u8> {
 }
 
 pub fn initialized() -> bool {
-    matches!(crate::rsfs::read_vec(DB_PATH), Ok(bytes) if parse_db(&bytes).iter().any(|a| a.name == "root" && a.uid == 0))
+    matches!(crate::rsfs::read_vec_kernel(DB_PATH), Ok(bytes) if parse_db(&bytes).iter().any(|a| a.name == "root" && a.uid == 0))
 }
 
 pub fn accounts() -> Vec<Account> {
-    crate::rsfs::read_vec(DB_PATH).map(|b| parse_db(&b)).unwrap_or_default()
+    crate::rsfs::read_vec_kernel(DB_PATH).map(|b| parse_db(&b)).unwrap_or_default()
 }
 
 pub fn account_by_name(name: &str) -> Option<Account> {
@@ -87,7 +87,7 @@ pub fn account_by_uid(uid: u32) -> Option<Account> {
 
 fn write_accounts(accounts: &[Account]) -> Result<(), &'static str> {
     crate::rsfs::mkdir_all("/etc").map_err(|_| "cannot create /etc")?;
-    crate::rsfs::write_file(DB_PATH, &serialize(accounts)).map_err(|_| "cannot write /etc/passwd")?;
+    crate::rsfs::write_file_kernel(DB_PATH, &serialize(accounts)).map_err(|_| "cannot write /etc/passwd")?;
     let _ = crate::rsfs::set_metadata(DB_PATH, Some(0o600), Some(0), Some(0));
     Ok(())
 }
@@ -126,6 +126,40 @@ pub fn add(name: &str, uid: Option<u32>, gid: Option<u32>, create_home: bool) ->
     Ok(account)
 }
 
-pub fn current_uid() -> u32 { *CURRENT_UID.lock() }
+pub fn authenticate(name: &str, password: &str) -> bool {
+    let Some(account) = account_by_name(name) else { return false; };
+    if account.password_hash == "!" || account.password_hash.len() != 64 {
+        return false;
+    }
+    let candidate = digest(name, password, account.salt);
+    account.password_hash.as_bytes().iter().zip(candidate.as_bytes()).fold(
+        0u8,
+        |diff, (a, b)| diff | (a ^ b),
+    ) == 0
+}
+
+pub fn set_password(name: &str, password: &str) -> Result<(), &'static str> {
+    if password.len() < 4 { return Err("password must be at least 4 characters"); }
+    let mut list = accounts();
+    let Some(account) = list.iter_mut().find(|a| a.name == name) else {
+        return Err("no such user");
+    };
+    if current_uid() != 0 && current_uid() != account.uid {
+        return Err("only root may change another user's password");
+    }
+    account.salt = crate::interrupts::TICKS.load(Ordering::Relaxed)
+        .wrapping_add((account.uid as u64).rotate_left(23))
+        .wrapping_add(crate::rtc::now().map(|t| (t.year as u64) << 32 | (t.month as u64) << 24 | (t.day as u64) << 16 | (t.hour as u64) << 8 | t.minute as u64).unwrap_or(1));
+    account.password_hash = digest(name, password, account.salt);
+    write_accounts(&list)
+}
+
+pub fn set_current(account: &Account) {
+    CURRENT_GID.store(account.gid, Ordering::Release);
+    CURRENT_UID.store(account.uid, Ordering::Release);
+}
+
+pub fn current_uid() -> u32 { CURRENT_UID.load(Ordering::Acquire) }
+pub fn current_gid() -> u32 { CURRENT_GID.load(Ordering::Acquire) }
 pub fn current_name() -> String { account_by_uid(current_uid()).map(|a| a.name).unwrap_or_else(|| "root".to_string()) }
 

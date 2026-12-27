@@ -89,6 +89,7 @@ pub const COMMAND_NAMES: &[&str] = &[
     "numfmt",
     "od",
     "paste",
+    "passwd",
     "pathchk",
     "pinky",
     "pr",
@@ -116,6 +117,7 @@ pub const COMMAND_NAMES: &[&str] = &[
     "stdbuf",
     "stty",
     "sum",
+    "su",
     "sync",
     "tac",
     "tail",
@@ -175,7 +177,7 @@ pub fn dispatch(cmd: &str, rest: &str) -> bool {
         "hostname" => kprintln!("rustos"),
         "id" => cmd_id(rest),
         "join" => text::cmd_join(rest),
-        "logname" => kprintln!("root"),
+        "logname" => kprintln!("{}", crate::users::current_name()),
         "ls" => fs::cmd_ls(rest),
         "md5sum" => hash::cmd_md5sum(rest),
         "mkdir" => fs::cmd_mkdir(rest),
@@ -185,6 +187,7 @@ pub fn dispatch(cmd: &str, rest: &str) -> bool {
         "nproc" => cmd_nproc(rest),
         "od" => text::cmd_od(rest),
         "paste" => text::cmd_paste(rest),
+        "passwd" => cmd_passwd(rest),
         "printf" => cmd_printf(rest),
         "pwd" => fs::cmd_pwd(rest),
         "realpath" => fs::cmd_realpath(rest),
@@ -200,6 +203,7 @@ pub fn dispatch(cmd: &str, rest: &str) -> bool {
         "sum" => hashes::cmd_sum(rest),
         "shuf" => cmd_shuf(rest),
         "sleep" => cmd_sleep(rest),
+        "su" => cmd_su(rest),
         "split" => text::cmd_split(rest),
         "sort" => text::cmd_sort(rest),
         "stat" => fs::cmd_stat(rest),
@@ -231,7 +235,7 @@ pub fn dispatch(cmd: &str, rest: &str) -> bool {
             let ts = t
                 .map(|t| format!("{:04}-{:02}-{:02} {:02}:{:02}", t.year, t.month, t.day, t.hour, t.minute))
                 .unwrap_or_else(|| "1970-01-01 00:00".to_string());
-            kprintln!("root     tty0         {} (rustos)", ts);
+            kprintln!("{}     tty0         {} (rustos)", crate::users::current_name(), ts);
         }
         "whoami" => kprintln!("{}", crate::users::current_name()),
         "dir" => fs::cmd_ls(&format!("-C {}", rest)),
@@ -353,6 +357,7 @@ pub fn errno_message(e: FsError) -> &'static str {
         FsError::DirectoryNotEmpty => "Directory not empty",
         FsError::Busy => "Device or resource busy",
         FsError::InvalidMove => "Invalid argument",
+        FsError::PermissionDenied => "Permission denied",
         FsError::Corrupt => "Structure needs cleaning",
     }
 }
@@ -1765,6 +1770,96 @@ fn cmd_useradd(rest: &str) {
         Ok(a) => kprintln!("useradd: added user '{}' (uid={}, gid={}){}", a.name, a.uid, a.gid, if create_home { format!(" with home /home/{}", a.name) } else { String::new() }),
         Err(e) => kprintln!("useradd: {}", e),
     }
+}
+
+fn cmd_passwd(rest: &str) {
+    let args = split_args(rest);
+    if args.iter().any(|a| a == "--help") {
+        kprintln!("Usage: passwd [USER]");
+        kprintln!("  Change the current account password; root may name another account.");
+        return;
+    }
+    if args.len() > 1 {
+        usage("passwd", "too many arguments");
+        return;
+    }
+    let name = args
+        .first()
+        .cloned()
+        .unwrap_or_else(|| crate::users::current_name());
+    let Some(account) = crate::users::account_by_name(&name) else {
+        kprintln!("passwd: user '{}' does not exist", name);
+        return;
+    };
+    if crate::users::current_uid() != 0 && crate::users::current_uid() != account.uid {
+        kprintln!("passwd: only root may change another user's password");
+        return;
+    }
+    if crate::users::current_uid() == account.uid
+        && account.password_hash != "!"
+        && crate::users::current_uid() != 0
+    {
+        let Some(old) = crate::shell::read_secret("Current password: ") else {
+            kprintln!("passwd: cancelled");
+            return;
+        };
+        if !crate::users::authenticate(&name, &old) {
+            kprintln!("passwd: authentication failure");
+            return;
+        }
+    }
+    let Some(first) = crate::shell::read_secret("New password: ") else {
+        kprintln!("passwd: cancelled");
+        return;
+    };
+    let Some(second) = crate::shell::read_secret("Retype new password: ") else {
+        kprintln!("passwd: cancelled");
+        return;
+    };
+    if first != second {
+        kprintln!("passwd: passwords do not match");
+        return;
+    }
+    match crate::users::set_password(&name, &first) {
+        Ok(()) => kprintln!("passwd: password updated for {}", name),
+        Err(e) => kprintln!("passwd: {}", e),
+    }
+}
+
+fn cmd_su(rest: &str) {
+    let args = split_args(rest);
+    if args.iter().any(|a| a == "--help") {
+        kprintln!("Usage: su [USER]");
+        kprintln!("  Switch the shell account; root can switch without a password.");
+        return;
+    }
+    if args.len() > 1 {
+        usage("su", "too many arguments");
+        return;
+    }
+    let name = args.first().map(|s| &s[..]).unwrap_or("root");
+    let Some(account) = crate::users::account_by_name(name) else {
+        kprintln!("su: user '{}' does not exist", name);
+        return;
+    };
+    let current_uid = crate::users::current_uid();
+    if current_uid != 0 && current_uid != account.uid {
+        let Some(password) = crate::shell::read_secret("Password: ") else {
+            kprintln!("su: authentication cancelled");
+            return;
+        };
+        if !crate::users::authenticate(name, &password) {
+            kprintln!("su: authentication failure");
+            return;
+        }
+    }
+    crate::users::set_current(&account);
+    let home = format!("/home/{}", account.name);
+    if crate::rsfs::cd(&home).is_err() && crate::rsfs::cd("/").is_err() {
+        kprintln!("su: account switched, but cannot select a working directory");
+        return;
+    }
+    kprintln!("switched to {}", account.name);
 }
 
 pub fn password_digest(data: &[u8]) -> [u8; 32] { hash::sha256(data) }

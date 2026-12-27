@@ -15,7 +15,7 @@ RustOS is a `no_std`, `no_main` x86_64 operating system packaged as a UEFI appli
 
 Follow existing Rust formatting and naming: `snake_case` functions/modules, `UpperCamelCase` types, and focused command handlers. Keep the kernel `no_std`; use existing `alloc` and shared helpers rather than adding dependencies for small changes. Coreutils are built-ins dispatched by `src/coreutils/mod.rs`, not standalone programs.
 
-Preserve UEFI boot and all Bochs VBE, VMware SVGA, and GOP display paths; GUI and shell behavior; and RSFS v1 compatibility. Do not change `CLOCK_OFFSET_SECS = -60` or erase RSFS data unless explicitly requested. First boot on an uninitialized volume opens the account setup GUI. Never expose passwords or password hashes in logs, tests, or documentation. Account switching and per-user permission enforcement are not implemented; describe unsupported coreutils facilities accurately.
+Preserve UEFI boot and all Bochs VBE, VMware SVGA, and GOP display paths; GUI and shell behavior; and RSFS v1 compatibility. Do not change `CLOCK_OFFSET_SECS = -60` or erase RSFS data unless explicitly requested. First boot on an uninitialized volume opens the account setup GUI. Never expose passwords or password hashes in logs, tests, or documentation. Accounts support password changes, `su`, and RSFS owner/group/other permission checks, but remain kernel context without process isolation; document that limit accurately. Unsupported coreutils facilities should report their limits clearly.
 
 ## Documentation and Changes
 
