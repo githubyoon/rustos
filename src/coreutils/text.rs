@@ -1541,24 +1541,98 @@ pub fn cmd_od(rest: &str) -> () {
     }
 }
 
-fn grep_regex_at(line: &[u8], pattern: &[u8], mut li: usize, pi: usize, whole: bool) -> Option<usize> {
+fn grep_class(pattern: &[u8], pi: usize) -> Option<usize> {
+    let mut i = pi + 1;
+    if i < pattern.len() && matches!(pattern[i], b'^' | b'!') { i += 1; }
+    let mut any = false;
+    if i < pattern.len() && pattern[i] == b']' { i += 1; }
+    while i < pattern.len() && pattern[i] != b']' {
+        if i + 2 < pattern.len() && pattern[i + 1] == b'-' && pattern[i + 2] != b']' {
+            i += 3;
+        } else {
+            i += 1;
+        }
+        any = true;
+    }
+    if i >= pattern.len() || !any { return None; }
+    Some(i + 1)
+}
+
+fn grep_class_matches(pattern: &[u8], pi: usize, input: u8) -> Option<(usize, bool)> {
+    let mut i = pi + 1;
+    let negated = i < pattern.len() && matches!(pattern[i], b'^' | b'!');
+    if negated { i += 1; }
+    let mut found = false;
+    let mut any = false;
+    if i < pattern.len() && pattern[i] == b']' {
+        found = input == b']';
+        any = true;
+        i += 1;
+    }
+    while i < pattern.len() && pattern[i] != b']' {
+        let lo = pattern[i];
+        if i + 2 < pattern.len() && pattern[i + 1] == b'-' && pattern[i + 2] != b']' {
+            let hi = pattern[i + 2];
+            found |= lo <= input && input <= hi;
+            i += 3;
+        } else {
+            found |= input == lo;
+            i += 1;
+        }
+        any = true;
+    }
+    if i >= pattern.len() || !any { return None; }
+    Some((i + 1, if negated { !found } else { found }))
+}
+
+fn grep_regex_at(line: &[u8], pattern: &[u8], mut li: usize, pi: usize, whole: bool, extended: bool) -> Option<usize> {
     if pi == pattern.len() { return if !whole || li == line.len() { Some(li) } else { None }; }
     if pattern[pi] == b'$' && pi + 1 == pattern.len() { return if li == line.len() { Some(li) } else { None }; }
+    if pattern[pi] == b'[' {
+        if let Some(next) = grep_class(pattern, pi) {
+            let quant = if next < pattern.len() && (pattern[next] == b'*' || extended && matches!(pattern[next], b'+' | b'?')) { Some(pattern[next]) } else { None };
+            if let Some(q) = quant {
+                let after = next + 1;
+                let can_match = |b| grep_class_matches(pattern, pi, b).map(|x| x.1).unwrap_or(false);
+                if q != b'+' { if let Some(end) = grep_regex_at(line, pattern, li, after, whole, extended) { return Some(end); } }
+                if q != b'?' { while li < line.len() && can_match(line[li]) {
+                    li += 1;
+                    if let Some(end) = grep_regex_at(line, pattern, li, after, whole, extended) { return Some(end); }
+                } } else if li < line.len() && can_match(line[li]) {
+                    li += 1;
+                    if let Some(end) = grep_regex_at(line, pattern, li, after, whole, extended) { return Some(end); }
+                }
+                return None;
+            }
+            if li < line.len() && grep_class_matches(pattern, pi, line[li]).map(|x| x.1).unwrap_or(false) {
+                return grep_regex_at(line, pattern, li + 1, next, whole, extended);
+            }
+            return None;
+        }
+    }
     let (token, next, any) = if pattern[pi] == b'\\' && pi + 1 < pattern.len() {
         (pattern[pi + 1], pi + 2, false)
     } else {
         (pattern[pi], pi + 1, pattern[pi] == b'.')
     };
-    if next < pattern.len() && pattern[next] == b'*' {
+    let quant = if next < pattern.len() && (pattern[next] == b'*' || extended && matches!(pattern[next], b'+' | b'?')) { Some(pattern[next]) } else { None };
+    if let Some(q) = quant {
         let after = next + 1;
-        if let Some(end) = grep_regex_at(line, pattern, li, after, whole) { return Some(end); }
-        while li < line.len() && (any || token == line[li]) {
+        let can_match = |b| any || token == b;
+        if q != b'+' { if let Some(end) = grep_regex_at(line, pattern, li, after, whole, extended) { return Some(end); } }
+        if q == b'?' {
+            if li < line.len() && can_match(line[li]) {
+                return grep_regex_at(line, pattern, li + 1, after, whole, extended);
+            }
+            return None;
+        }
+        while li < line.len() && can_match(line[li]) {
             li += 1;
-            if let Some(end) = grep_regex_at(line, pattern, li, after, whole) { return Some(end); }
+            if let Some(end) = grep_regex_at(line, pattern, li, after, whole, extended) { return Some(end); }
         }
         None
     } else if li < line.len() && (any || token == line[li]) {
-        grep_regex_at(line, pattern, li + 1, next, whole)
+        grep_regex_at(line, pattern, li + 1, next, whole, extended)
     } else {
         None
     }
@@ -1568,10 +1642,10 @@ fn grep_regex_at(line: &[u8], pattern: &[u8], mut li: usize, pi: usize, whole: b
 /// anchored at the start (used by `expr STRING : REGEX`).
 pub fn regex_prefix_len(line: &[u8], pattern: &[u8]) -> Option<usize> {
     if pattern.is_empty() { return Some(0); }
-    grep_regex_at(line, pattern, 0, 0, false)
+    grep_regex_at(line, pattern, 0, 0, false, false)
 }
 
-fn grep_match(line: &[u8], pattern: &[u8], fixed: bool, whole: bool, word: bool) -> bool {
+fn grep_match(line: &[u8], pattern: &[u8], fixed: bool, whole: bool, word: bool, extended: bool) -> bool {
     if pattern.is_empty() { return true; }
     let anchored_start = !fixed && pattern.first() == Some(&b'^');
     let body = &pattern[anchored_start as usize..];
@@ -1583,7 +1657,7 @@ fn grep_match(line: &[u8], pattern: &[u8], fixed: bool, whole: bool, word: bool)
             let end = start.saturating_add(body.len());
             if end <= line.len() && &line[start..end] == body && (!whole || end == line.len()) { Some(end) } else { None }
         } else {
-            grep_regex_at(line, body, start, 0, whole)
+            grep_regex_at(line, body, start, 0, whole, extended)
         };
         if let Some(end) = matched_end {
             if !word || ((start == 0 || !line[start - 1].is_ascii_alphanumeric() && line[start - 1] != b'_')
@@ -1603,9 +1677,10 @@ pub fn cmd_grep(rest: &str) {
     let mut no_files = false;
     let mut quiet = false;
     let mut fixed = false;
+    let mut extended = false;
     let mut whole = false;
     let mut word = false;
-    let mut pattern: Option<String> = None;
+    let mut patterns: Vec<String> = Vec::new();
     let mut files = Vec::new();
     let mut i = 0;
     while i < args.len() {
@@ -1614,7 +1689,16 @@ pub fn cmd_grep(rest: &str) {
         if a == "-e" || a == "--regexp" {
             i += 1;
             if i == args.len() { usage("grep", "option requires a pattern"); return; }
-            pattern = Some(args[i].clone());
+            patterns.push(args[i].clone());
+        } else if a == "-f" || a == "--file" {
+            i += 1;
+            if i == args.len() { usage("grep", "option requires a file name"); return; }
+            let Some(contents) = read_file("grep", &args[i]) else { return; };
+            if contents.is_empty() { patterns.push(String::new()); }
+            for (s, e) in line_ranges(&contents) {
+                let end = if e > s && contents[e - 1] == b'\n' { e - 1 } else { e };
+                patterns.push(String::from_utf8_lossy(&contents[s..end]).into_owned());
+            }
         } else if a == "-i" || a == "--ignore-case" { ignore_case = true; }
         else if a == "-v" || a == "--invert-match" { invert = true; }
         else if a == "-n" || a == "--line-number" { number = true; }
@@ -1623,21 +1707,22 @@ pub fn cmd_grep(rest: &str) {
         else if a == "-L" || a == "--files-without-match" { no_files = true; }
         else if a == "-q" || a == "--quiet" || a == "--silent" { quiet = true; }
         else if a == "-F" || a == "--fixed-strings" { fixed = true; }
+        else if a == "-E" || a == "--extended-regexp" { extended = true; }
         else if a == "-x" || a == "--line-regexp" { whole = true; }
         else if a == "-w" || a == "--word-regexp" { word = true; }
         else if a.starts_with('-') && a.len() > 1 && !a.starts_with("--") {
             for c in a[1..].chars() { match c {
                 'i'=>ignore_case=true,'v'=>invert=true,'n'=>number=true,'c'=>count=true,
                 'l'=>files_only=true,'L'=>no_files=true,'q'=>quiet=true,'F'=>fixed=true,
-                'x'=>whole=true,'w'=>word=true,'E'=>{},
+                'x'=>whole=true,'w'=>word=true,'E'=>extended=true,
                 _=>{usage("grep",&format!("invalid option -- '{}'",c));return;}
             }}
         } else if a.starts_with('-') && a != "-" { usage("grep", &format!("unrecognized option '{}'", a)); return; }
-        else if pattern.is_none() { pattern = Some(a.clone()); }
+        else if patterns.is_empty() { patterns.push(a.clone()); }
         else { files.push(a.clone()); }
         i += 1;
     }
-    let Some(pattern) = pattern else { usage("grep", "missing pattern"); return; };
+    if patterns.is_empty() { usage("grep", "missing pattern"); return; }
     if files.is_empty() { files.push("-".to_string()); }
     let multi = files.len() > 1;
     for path in &files {
@@ -1648,9 +1733,12 @@ pub fn cmd_grep(rest: &str) {
             let end = if e > s && data[e - 1] == b'\n' { e - 1 } else { e };
             let line = &data[s..end];
             let mut hay = line.to_vec();
-            let mut pat = pattern.as_bytes().to_vec();
-            if ignore_case { hay.make_ascii_lowercase(); pat.make_ascii_lowercase(); }
-            let matched = grep_match(&hay, &pat, fixed, whole, word) ^ invert;
+            if ignore_case { hay.make_ascii_lowercase(); }
+            let matched = patterns.iter().any(|pattern| {
+                let mut pat = pattern.as_bytes().to_vec();
+                if ignore_case { pat.make_ascii_lowercase(); }
+                grep_match(&hay, &pat, fixed, whole, word, extended)
+            }) ^ invert;
             if !matched { continue; }
             found += 1;
             if quiet { continue; }
