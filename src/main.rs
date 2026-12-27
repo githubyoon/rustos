@@ -311,6 +311,9 @@ fn main() -> Status {
     rsfs::init();
     if !users::initialized() {
         gui::first_boot_setup();
+        // The setup screen covers the desktop. Restore the normal desktop and
+        // console viewport before the boot summary and shell prompt appear.
+        gui::init();
     }
     match rsfs::stats() {
         Ok(s) => kprintln!(

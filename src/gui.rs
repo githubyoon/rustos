@@ -1012,8 +1012,9 @@ fn draw_first_boot(fields: &[String], active: usize, message: &str) {
     f.rect(x, y, cw, ch, 0x111E2B);
     f.rect(x, y, cw, 58, 0x1D344A);
     f.text(x + 24, y + 20, "RustOS first-time setup", 0xEAF5FF);
-    f.text(x + 30, y + 82, "Create the root password and your first user account.", 0xAFC2D5);
-    f.text(x + 30, y + 112, "The first desktop session will run as root.", 0xAFC2D5);
+    f.text(x + 30, y + 82, "Set the root password.", 0xAFC2D5);
+    f.text(x + 30, y + 112, "Create the first user account.", 0xAFC2D5);
+    f.text(x + 30, y + 136, "Desktop starts as root.", 0xAFC2D5);
     let labels = ["Root password", "Confirm root password", "First username", "User password", "Confirm user password"];
     for (i, label) in labels.iter().enumerate() {
         let fy = y + 158 + i as i32 * 58;
@@ -1022,8 +1023,9 @@ fn draw_first_boot(fields: &[String], active: usize, message: &str) {
         let shown = if matches!(i, 0 | 1 | 3 | 4) { "*".repeat(fields[i].len()) } else { fields[i].clone() };
         f.text(x + 40, fy + 25, &shown, 0xF4F8FC);
     }
-    f.text(x + 30, y + 458, "Use Tab or Enter to move. Press Enter on the last field to finish.", 0x8FA5BA);
-    if !message.is_empty() { f.text(x + 30, y + 484, message, 0xFF8C9B); }
+    f.text(x + 30, y + 458, "Tab/Enter: next. Backspace: edit.", 0x8FA5BA);
+    f.text(x + 30, y + 482, "Enter on final field to finish.", 0x8FA5BA);
+    if !message.is_empty() { f.text(x + 30, y + 506, message, 0xFF8C9B); }
     drop(f);
     let _ = fb::present_if_dirty();
 }
