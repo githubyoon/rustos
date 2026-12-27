@@ -146,7 +146,9 @@ pub fn poll() {
     if !any {
         return;
     }
-    crate::mouse::record_wheel(wheel);
+    // QEMU's vmmouse protocol stores wheel-up as negative z and wheel-down
+    // as positive z. Normalize it to the PS/2 convention used by the GUI.
+    crate::mouse::record_wheel(-wheel);
 
     // Button bits: left 0x20, right 0x10, middle 0x08 -> PS/2-style
     // bitmask (bit0 left, bit1 right, bit2 middle).
