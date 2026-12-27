@@ -459,6 +459,7 @@ fn help_command(topic: &str) {
             kprintln!("  command >> FILE           append to an RSFS file");
             kprintln!("  command < FILE            use an RSFS file as input");
             kprintln!("  Up/Down                   browse history; Tab completes command names");
+            kprintln!("  Terminal: drag to select text; Ctrl+Shift+C copies, Ctrl+Shift+V pastes");
             kprintln!("Desktop: click dock icons to open apps; mouse wheel or Page Up/Down scrolls the terminal.");
             kprintln!("Try: help grep, help chmod, help pipes");
         }

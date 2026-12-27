@@ -22,6 +22,29 @@ const COLOR_BG: u32 = 0x101018;
 const MAX_COLS: usize = 160;
 const MAX_ROWS: usize = 100;
 const HISTORY_LINES: usize = 512;
+const SELECTION_BG: u32 = 0x356487;
+
+#[derive(Clone, Copy)]
+struct TerminalSelection {
+    anchor_row: usize,
+    anchor_col: usize,
+    focus_row: usize,
+    focus_col: usize,
+    dragging: bool,
+}
+
+impl TerminalSelection {
+    fn bounds(self) -> ((usize, usize), (usize, usize)) {
+        let anchor = (self.anchor_row, self.anchor_col);
+        let focus = (self.focus_row, self.focus_col);
+        if anchor <= focus { (anchor, focus) } else { (focus, anchor) }
+    }
+
+    fn contains(self, row: usize, col: usize) -> bool {
+        let (start, end) = self.bounds();
+        (row, col) >= start && (row, col) <= end
+    }
+}
 
 /// Software mouse cursor (arrow) bitmap: B = black outline, W = white fill,
 /// '.' = transparent.
@@ -106,6 +129,7 @@ pub struct FbConsole {
     history_head: usize,
     history_len: usize,
     scroll_offset: usize,
+    selection: Option<TerminalSelection>,
     text_visible: bool,
     cursor_x: usize,
     cursor_y: usize,
@@ -226,6 +250,7 @@ impl FbConsole {
     }
 
     fn clear_screen(&mut self) {
+        self.selection = None;
         if self.text_visible {
             self.fill_rect_rgb(self.view_x, self.view_y, self.view_w, self.view_h, self.bg);
         }
@@ -487,7 +512,12 @@ impl FbConsole {
             for c in 0..self.cols {
                 let ch = line[c] as char;
                 let (x, y) = self.cell_origin(c, r);
-                self.draw_glyph_at(x, y, ch, fg, Some(bg));
+                let cell_bg = if self.selection.map_or(false, |s| s.contains(r, c)) {
+                    self.encode(SELECTION_BG)
+                } else {
+                    bg
+                };
+                self.draw_glyph_at(x, y, ch, fg, Some(cell_bg));
             }
         }
     }
@@ -502,7 +532,18 @@ impl FbConsole {
         for c in 0..self.cols {
             let ch = line[c] as char;
             let (x, y) = self.cell_origin(c, row);
-            self.draw_glyph_at(x, y, ch, fg, Some(bg));
+            let cell_bg = if self.selection.map_or(false, |s| s.contains(row, c)) {
+                self.encode(SELECTION_BG)
+            } else {
+                bg
+            };
+            self.draw_glyph_at(x, y, ch, fg, Some(cell_bg));
+        }
+    }
+
+    fn clear_selection(&mut self) {
+        if self.selection.take().is_some() {
+            self.render_all();
         }
     }
 
@@ -516,6 +557,57 @@ impl FbConsole {
         } else {
             let screen_row = logical.saturating_sub(self.history_len).min(self.rows.saturating_sub(1));
             self.cells[screen_row]
+        }
+    }
+
+    fn cell_at_pixel(&self, x: i32, y: i32, clamp: bool) -> Option<(usize, usize)> {
+        let cell = 8 * self.scale;
+        let grid_w = self.cols * cell;
+        let grid_h = self.rows * cell;
+        if grid_w == 0 || grid_h == 0 {
+            return None;
+        }
+        let (px, py) = if clamp {
+            (
+                (x.max(0) as usize).clamp(self.view_x, self.view_x + grid_w - 1),
+                (y.max(0) as usize).clamp(self.view_y, self.view_y + grid_h - 1),
+            )
+        } else {
+            if x < self.view_x as i32
+                || y < self.view_y as i32
+                || x as usize >= self.view_x + grid_w
+                || y as usize >= self.view_y + grid_h
+            {
+                return None;
+            }
+            (x as usize, y as usize)
+        };
+        Some(((py - self.view_y) / cell, (px - self.view_x) / cell))
+    }
+
+    fn redraw_selection_delta(&mut self, old: Option<TerminalSelection>, new: Option<TerminalSelection>) {
+        if !self.text_visible {
+            return;
+        }
+        let fg = self.encode(self.fg);
+        let normal_bg = self.encode(self.bg);
+        let selected_bg = self.encode(SELECTION_BG);
+        for row in 0..self.rows {
+            let line = self.line_for_view(row);
+            for col in 0..self.cols {
+                let was_selected = old.map_or(false, |selection| selection.contains(row, col));
+                let is_selected = new.map_or(false, |selection| selection.contains(row, col));
+                if was_selected != is_selected {
+                    let (x, y) = self.cell_origin(col, row);
+                    self.draw_glyph_at(
+                        x,
+                        y,
+                        line[col] as char,
+                        fg,
+                        Some(if is_selected { selected_bg } else { normal_bg }),
+                    );
+                }
+            }
         }
     }
 
@@ -536,6 +628,7 @@ impl FbConsole {
         self.view_h = h;
         self.cols = cols;
         self.rows = rows;
+        self.selection = None;
         if geometry_changed {
             self.col = 0;
             self.row = 0;
@@ -603,6 +696,7 @@ impl FbConsole {
     }
 
     fn put_char(&mut self, ch: char) {
+        self.clear_selection();
         match ch {
             '\n' => self.newline(),
             '\r' => self.col = 0,
@@ -648,6 +742,7 @@ impl fmt::Write for FbConsole {
 }
 
 static CONSOLE: Mutex<Option<FbConsole>> = Mutex::new(None);
+static TERMINAL_CLIPBOARD: Mutex<Vec<u8>> = Mutex::new(Vec::new());
 
 /// Move the terminal viewport through its scrollback. Positive values show
 /// older output; negative values move back toward the live prompt.
@@ -661,7 +756,10 @@ pub fn scroll_console(lines: i32) {
             } else {
                 c.scroll_offset = c.scroll_offset.saturating_sub(lines.unsigned_abs() as usize);
             }
-            if old != c.scroll_offset { c.render_all(); }
+            if old != c.scroll_offset {
+                c.clear_selection();
+                c.render_all();
+            }
         });
     }
 }
@@ -671,12 +769,115 @@ pub fn scroll_to_bottom() {
     let mut guard = CONSOLE.lock();
     if let Some(console) = guard.as_mut() {
         console.with_cursor_hidden(|c| {
+            c.clear_selection();
             if c.scroll_offset != 0 {
                 c.scroll_offset = 0;
                 c.render_all();
             }
         });
     }
+}
+
+/// Begin selecting terminal cells at a framebuffer pixel position.
+pub fn terminal_selection_start(x: i32, y: i32) -> bool {
+    let mut guard = CONSOLE.lock();
+    let Some(console) = guard.as_mut() else {
+        return false;
+    };
+    let Some((row, col)) = console.cell_at_pixel(x, y, false) else {
+        return false;
+    };
+    console.with_cursor_hidden(|c| {
+        let old = c.selection;
+        let new = Some(TerminalSelection {
+            anchor_row: row,
+            anchor_col: col,
+            focus_row: row,
+            focus_col: col,
+            dragging: true,
+        });
+        c.selection = new;
+        c.redraw_selection_delta(old, new);
+    });
+    true
+}
+
+/// Extend or shrink the active selection while the left mouse button is held.
+pub fn terminal_selection_update(x: i32, y: i32) {
+    let mut guard = CONSOLE.lock();
+    let Some(console) = guard.as_mut() else {
+        return;
+    };
+    let Some((row, col)) = console.cell_at_pixel(x, y, true) else {
+        return;
+    };
+    console.with_cursor_hidden(|c| {
+        let Some(mut selection) = c.selection else {
+            return;
+        };
+        if !selection.dragging || (selection.focus_row, selection.focus_col) == (row, col) {
+            return;
+        }
+        let old = Some(selection);
+        selection.focus_row = row;
+        selection.focus_col = col;
+        let new = Some(selection);
+        c.selection = new;
+        c.redraw_selection_delta(old, new);
+    });
+}
+
+/// Finish the current selection without clearing its highlight.
+pub fn terminal_selection_end() {
+    if let Some(console) = CONSOLE.lock().as_mut() {
+        if let Some(mut selection) = console.selection {
+            selection.dragging = false;
+            console.selection = Some(selection);
+        }
+    }
+}
+
+/// Copy the selected terminal cells into the OS's internal clipboard.
+pub fn terminal_copy_selection() -> bool {
+    let guard = CONSOLE.lock();
+    let Some(console) = guard.as_ref() else {
+        return false;
+    };
+    let Some(selection) = console.selection else {
+        return false;
+    };
+    let (start, end) = selection.bounds();
+    let mut copied = Vec::new();
+    for row in start.0..=end.0 {
+        if row >= console.rows {
+            break;
+        }
+        let line = console.line_for_view(row);
+        let from = if row == start.0 { start.1 } else { 0 };
+        let to = if row == end.0 {
+            end.1.saturating_add(1).min(console.cols)
+        } else {
+            console.cols
+        };
+        let mut trimmed_to = to;
+        while trimmed_to > from && line[trimmed_to - 1] == b' ' {
+            trimmed_to -= 1;
+        }
+        copied.extend_from_slice(&line[from..trimmed_to]);
+        if row < end.0 {
+            copied.push(b'\n');
+        }
+        if copied.len() >= MAX_COLS * MAX_ROWS {
+            break;
+        }
+    }
+    *TERMINAL_CLIPBOARD.lock() = copied;
+    true
+}
+
+/// Return a copy of the internal terminal clipboard for shell input.
+pub fn terminal_paste() -> Vec<u8> {
+    TERMINAL_CLIPBOARD.lock().clone()
 }
 
 /// Pending relative mouse delta, queued by the IRQ12 handler so it never
@@ -810,6 +1011,7 @@ pub fn init(base: usize, width: usize, height: usize, stride: usize, is_rgb: boo
         history_head: 0,
         history_len: 0,
         scroll_offset: 0,
+        selection: None,
         text_visible: true,
         cursor_x: (width.saturating_sub(CURSOR_W)) / 2,
         cursor_y: (height.saturating_sub(CURSOR_H)) / 2,

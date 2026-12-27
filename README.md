@@ -53,6 +53,7 @@ UEFI (OVMF / real firmware) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/m
     reopens it. Clicking the active dock button again hides the window.
   - Built-in apps (switch by clicking dock buttons):
     - `Terminal`: text console viewport (72x32 characters by default) and shell. Use the mouse wheel or Page Up/Down to scroll through up to 512 lines of terminal history.
+      Drag over terminal text to select it; `Ctrl+Shift+C` copies to RustOS's internal clipboard and `Ctrl+Shift+V` pastes into the shell.
     - `Files`: graphical RSFS file manager. Shows the current folder path, a
       folder-first list (size/date), and `Up`/`Root`/`New Folder`/`Rename`/
       `Copy`/`Cut`/`Paste`/`Delete`/`Refresh` buttons plus paging. Click to

@@ -1121,7 +1121,13 @@ pub fn run(shell: &mut Shell) -> ! {
         // Keyboard: Snake consumes keys while it is the visible app; every
         // other key goes to the shared shell line editor.
         while let Some(c) = keyboard::pop() {
-            if gui.win_visible && gui.active_app == AppKind::Terminal && c == keyboard::KEY_PAGE_UP {
+            if gui.win_visible && gui.active_app == AppKind::Terminal && c == keyboard::KEY_COPY {
+                fb::terminal_copy_selection();
+            } else if gui.win_visible && gui.active_app == AppKind::Terminal && c == keyboard::KEY_PASTE {
+                for byte in fb::terminal_paste() {
+                    shell.feed(byte);
+                }
+            } else if gui.win_visible && gui.active_app == AppKind::Terminal && c == keyboard::KEY_PAGE_UP {
                 fb::scroll_console(12);
             } else if gui.win_visible && gui.active_app == AppKind::Terminal && c == keyboard::KEY_PAGE_DOWN {
                 fb::scroll_console(-12);
@@ -1201,6 +1207,12 @@ pub fn run(shell: &mut Shell) -> ! {
 
         if left && !prev_left {
             gui.on_press(cx, cy, shell);
+            if gui.win_visible && gui.active_app == AppKind::Terminal {
+                let (vx, vy, vw, vh) = gui.viewport();
+                if cx >= vx && cy >= vy && cx < vx + vw && cy < vy + vh {
+                    fb::terminal_selection_start(cx, cy);
+                }
+            }
         }
         if gui.dragging && moved {
             gui.drag_to(cx, cy);
@@ -1209,6 +1221,9 @@ pub fn run(shell: &mut Shell) -> ! {
             if let Some((lx, ly)) = gui.app_local(cx, cy) {
                 apps::files_drag(&mut gui.files, lx, ly);
             }
+        }
+        if left && moved && gui.win_visible && gui.active_app == AppKind::Terminal {
+            fb::terminal_selection_update(cx, cy);
         }
         // Continuous brush stroke while dragging inside the Paint canvas.
         if left
@@ -1226,6 +1241,7 @@ pub fn run(shell: &mut Shell) -> ! {
             }
         }
         if !left && prev_left {
+            fb::terminal_selection_end();
             gui.on_release(cx, cy);
         }
         if !gui.dragging && moved {

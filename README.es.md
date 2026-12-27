@@ -55,6 +55,7 @@ UEFI (OVMF / firmware real) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/m
     botón del dock la reabre. Volver a pulsar el botón activo del dock oculta la ventana.
   - Aplicaciones integradas (se cambian pulsando los botones del dock):
     - `Terminal`: viewport de consola de texto (72x32 caracteres por defecto) y shell. Use la rueda del ratón o Page Up/Down para recorrer hasta 512 líneas del historial.
+      Arrastre sobre el texto para seleccionarlo; `Ctrl+Shift+C` lo copia al portapapeles interno de RustOS y `Ctrl+Shift+V` lo pega en el shell.
     - `Files`: gestor gráfico de archivos RSFS. Muestra la ruta de la carpeta actual, una
       lista con carpetas primero (tamaño/fecha) y botones `Up`/`Root`/`New Folder`/`Rename`/
       `Copy`/`Cut`/`Paste`/`Delete`/`Refresh` además de paginación. Clic para seleccionar,

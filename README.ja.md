@@ -49,6 +49,7 @@ UEFI (OVMF/実ファームウェア) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main`
     ドックのボタンで再表示できます。
   - 内蔵アプリ (ドックから切替):
     - `Terminal`: テキストコンソールビューポート (既定 72x32 文字) とシェル。マウスホイールまたは Page Up/Down で最大 512 行の履歴をスクロールできます。
+      文字をドラッグして選択し、`Ctrl+Shift+C` で RustOS 内部クリップボードへコピー、`Ctrl+Shift+V` でシェルへ貼り付けます。
     - `Files`: RSFS グラフィカルファイルマネージャー。現在フォルダーのパス、フォルダー優先の
       一覧 (サイズ/日付)、`Up`/`Root`/`New Folder`/`Rename`/`Copy`/`Cut`/`Paste`/`Delete`/
       `Refresh` ボタンとページ移動を備えます。クリックで選択、ダブルクリック (または Enter) で

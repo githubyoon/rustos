@@ -8,14 +8,16 @@ use x86_64::instructions::interrupts;
 
 const QUEUE_LEN: usize = 128;
 
-/// Special key codes placed in the character queue by extended scancodes.
-/// These values are outside ASCII and never come from the serial port.
+/// Special key codes placed in the input queue for navigation and terminal
+/// shortcuts. These values are outside ASCII and never come from serial.
 pub const KEY_UP: u8 = 0x80;
 pub const KEY_DOWN: u8 = 0x81;
 pub const KEY_LEFT: u8 = 0x82;
 pub const KEY_RIGHT: u8 = 0x83;
 pub const KEY_PAGE_UP: u8 = 0x84;
 pub const KEY_PAGE_DOWN: u8 = 0x85;
+pub const KEY_COPY: u8 = 0x86;
+pub const KEY_PASTE: u8 = 0x87;
 
 struct Ring {
     buf: [u8; QUEUE_LEN],
@@ -150,7 +152,22 @@ pub fn handle_scancode(sc: u8) {
         return;
     }
 
+    let ctrl = st.ctrl_left || st.ctrl_right;
     let shift = st.shift_left || st.shift_right;
+    if ctrl && shift {
+        match code {
+            0x2E => {
+                push(KEY_COPY); // Ctrl+Shift+C
+                return;
+            }
+            0x2F => {
+                push(KEY_PASTE); // Ctrl+Shift+V
+                return;
+            }
+            _ => {}
+        }
+    }
+
     let mut c = if shift {
         MAP_SHIFT[code as usize]
     } else {

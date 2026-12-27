@@ -53,6 +53,7 @@ UEFI (OVMF / real firmware) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/m
     aus.
   - Integrierte Apps (Wechsel per Klick auf Dock-Schaltflächen):
     - `Terminal`: Textkonsolen-Viewport (standardmäßig 72x32 Zeichen) und Shell. Mausrad oder Bild auf/ab blättert bis zu 512 Zeilen Verlauf durch.
+      Ziehen Sie über den Text, um ihn auszuwählen; `Ctrl+Shift+C` kopiert in die interne RustOS-Zwischenablage und `Ctrl+Shift+V` fügt ihn in die Shell ein.
     - `Files`: grafischer RSFS-Dateimanager. Zeigt den Pfad des aktuellen Ordners, eine Liste
       mit Ordnern zuerst (Größe/Datum) sowie Schaltflächen `Up`/`Root`/`New Folder`/`Rename`/
       `Copy`/`Cut`/`Paste`/`Delete`/`Refresh` und Seitenblättern. Klick zum Auswählen,
