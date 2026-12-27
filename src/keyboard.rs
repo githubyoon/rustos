@@ -14,6 +14,8 @@ pub const KEY_UP: u8 = 0x80;
 pub const KEY_DOWN: u8 = 0x81;
 pub const KEY_LEFT: u8 = 0x82;
 pub const KEY_RIGHT: u8 = 0x83;
+pub const KEY_PAGE_UP: u8 = 0x84;
+pub const KEY_PAGE_DOWN: u8 = 0x85;
 
 struct Ring {
     buf: [u8; QUEUE_LEN],
@@ -109,6 +111,8 @@ pub fn handle_scancode(sc: u8) {
                 0x50 => push(KEY_DOWN),  // arrow down
                 0x4B => push(KEY_LEFT),  // arrow left
                 0x4D => push(KEY_RIGHT), // arrow right
+                0x49 => push(KEY_PAGE_UP), // Page Up
+                0x51 => push(KEY_PAGE_DOWN), // Page Down
                 _ => {}
             },
             _ => {}

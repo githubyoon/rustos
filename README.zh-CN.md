@@ -46,7 +46,7 @@ UEFI (OVMF / 真实固件) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/ma
     移动窗口时保留应用状态和回滚文本；`X` 关闭窗口，程序坞按钮可重新打开。再次点击
     当前活动的程序坞按钮会隐藏窗口。
   - 内置应用 (点击程序坞按钮切换)：
-    - `Terminal`：文本控制台视口 (默认 72x32 字符) 和 shell。
+    - `Terminal`：文本控制台视口 (默认 72x32 字符) 和 shell。按 Page Up/Down 可滚动查看最多 512 行终端历史。
     - `Files`：图形化 RSFS 文件管理器。显示当前文件夹路径、文件夹优先的列表
       (大小/日期)，以及 `Up`/`Root`/`New Folder`/`Rename`/`Copy`/`Cut`/`Paste`/
       `Delete`/`Refresh` 按钮和分页。单击选择，双击 (或 Enter) 进入文件夹，方向键

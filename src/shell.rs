@@ -159,6 +159,7 @@ impl Shell {
 
     /// Feed one byte from the PS/2 keyboard or serial console.
     pub fn feed(&mut self, mut c: u8) {
+        crate::fb::scroll_to_bottom();
         // Interpret ESC [ A / ESC [ B from serial terminals as Up / Down.
         if self.esc_state != 0 {
             if self.esc_state == 1 {

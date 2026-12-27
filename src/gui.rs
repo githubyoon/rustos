@@ -1113,7 +1113,11 @@ pub fn run(shell: &mut Shell) -> ! {
         // Keyboard: Snake consumes keys while it is the visible app; every
         // other key goes to the shared shell line editor.
         while let Some(c) = keyboard::pop() {
-            if gui.win_visible
+            if gui.win_visible && gui.active_app == AppKind::Terminal && c == keyboard::KEY_PAGE_UP {
+                fb::scroll_console(12);
+            } else if gui.win_visible && gui.active_app == AppKind::Terminal && c == keyboard::KEY_PAGE_DOWN {
+                fb::scroll_console(-12);
+            } else if gui.win_visible
                 && gui.active_app == AppKind::Paint
                 && apps::paint_dialog_open(&gui.paint)
             {

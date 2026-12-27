@@ -12,6 +12,7 @@
 use core::fmt;
 use core::ptr;
 use core::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use alloc::vec::Vec;
 use font8x8::UnicodeFonts;
 use spin::{Mutex, MutexGuard};
 
@@ -20,6 +21,7 @@ const COLOR_BG: u32 = 0x101018;
 
 const MAX_COLS: usize = 160;
 const MAX_ROWS: usize = 100;
+const HISTORY_LINES: usize = 512;
 
 /// Software mouse cursor (arrow) bitmap: B = black outline, W = white fill,
 /// '.' = transparent.
@@ -100,6 +102,10 @@ pub struct FbConsole {
     view_w: usize,
     view_h: usize,
     cells: [[u8; MAX_COLS]; MAX_ROWS],
+    history: Vec<[u8; MAX_COLS]>,
+    history_head: usize,
+    history_len: usize,
+    scroll_offset: usize,
     text_visible: bool,
     cursor_x: usize,
     cursor_y: usize,
@@ -230,6 +236,10 @@ impl FbConsole {
         }
         self.col = 0;
         self.row = 0;
+        self.history_head = 0;
+        self.history_len = 0;
+        self.scroll_offset = 0;
+        for line in &mut self.history { line.fill(b' '); }
     }
 
     /// Restore the framebuffer pixels that were covered by the cursor.
@@ -451,7 +461,7 @@ impl FbConsole {
     }
 
     fn draw_cell(&mut self, col: usize, row: usize) {
-        if !self.text_visible || col >= self.cols || row >= self.rows {
+        if !self.text_visible || self.scroll_offset > 0 || col >= self.cols || row >= self.rows {
             return;
         }
         let (x, y) = self.cell_origin(col, row);
@@ -473,8 +483,9 @@ impl FbConsole {
         let fg = self.encode(self.fg);
         let bg = self.encode(self.bg);
         for r in 0..self.rows {
+            let line = self.line_for_view(r);
             for c in 0..self.cols {
-                let ch = self.cells[r][c] as char;
+                let ch = line[c] as char;
                 let (x, y) = self.cell_origin(c, r);
                 self.draw_glyph_at(x, y, ch, fg, Some(bg));
             }
@@ -487,10 +498,24 @@ impl FbConsole {
         }
         let fg = self.encode(self.fg);
         let bg = self.encode(self.bg);
+        let line = self.line_for_view(row);
         for c in 0..self.cols {
-            let ch = self.cells[row][c] as char;
+            let ch = line[c] as char;
             let (x, y) = self.cell_origin(c, row);
             self.draw_glyph_at(x, y, ch, fg, Some(bg));
+        }
+    }
+
+    fn line_for_view(&self, row: usize) -> [u8; MAX_COLS] {
+        let total = self.history_len + self.rows;
+        let start = total.saturating_sub(self.rows.saturating_add(self.scroll_offset));
+        let logical = start.saturating_add(row);
+        if logical < self.history_len {
+            let oldest = (self.history_head + HISTORY_LINES - self.history_len) % HISTORY_LINES;
+            self.history[(oldest + logical) % HISTORY_LINES]
+        } else {
+            let screen_row = logical.saturating_sub(self.history_len).min(self.rows.saturating_sub(1));
+            self.cells[screen_row]
         }
     }
 
@@ -519,12 +544,21 @@ impl FbConsole {
                     self.cells[r][c] = b' ';
                 }
             }
+            self.history_head = 0;
+            self.history_len = 0;
+            self.scroll_offset = 0;
         }
     }
 
     fn scroll_up(&mut self) {
         if self.rows <= 1 {
             return;
+        }
+        self.history[self.history_head] = self.cells[0];
+        self.history_head = (self.history_head + 1) % HISTORY_LINES;
+        self.history_len = (self.history_len + 1).min(HISTORY_LINES);
+        if self.scroll_offset > 0 {
+            self.scroll_offset = (self.scroll_offset + 1).min(self.history_len);
         }
         for r in 1..self.rows {
             self.cells[r - 1] = self.cells[r];
@@ -533,6 +567,10 @@ impl FbConsole {
             self.cells[self.rows - 1][c] = b' ';
         }
         if !self.text_visible {
+            return;
+        }
+        if self.scroll_offset > 0 {
+            self.render_all();
             return;
         }
         // Scroll the pixels that are already on screen up by one text row,
@@ -610,6 +648,36 @@ impl fmt::Write for FbConsole {
 }
 
 static CONSOLE: Mutex<Option<FbConsole>> = Mutex::new(None);
+
+/// Move the terminal viewport through its scrollback. Positive values show
+/// older output; negative values move back toward the live prompt.
+pub fn scroll_console(lines: i32) {
+    let mut guard = CONSOLE.lock();
+    if let Some(console) = guard.as_mut() {
+        console.with_cursor_hidden(|c| {
+            let old = c.scroll_offset;
+            if lines > 0 {
+                c.scroll_offset = c.scroll_offset.saturating_add(lines as usize).min(c.history_len);
+            } else {
+                c.scroll_offset = c.scroll_offset.saturating_sub(lines.unsigned_abs() as usize);
+            }
+            if old != c.scroll_offset { c.render_all(); }
+        });
+    }
+}
+
+/// Return the terminal viewport to the newest output before accepting input.
+pub fn scroll_to_bottom() {
+    let mut guard = CONSOLE.lock();
+    if let Some(console) = guard.as_mut() {
+        console.with_cursor_hidden(|c| {
+            if c.scroll_offset != 0 {
+                c.scroll_offset = 0;
+                c.render_all();
+            }
+        });
+    }
+}
 
 /// Pending relative mouse delta, queued by the IRQ12 handler so it never
 /// blocks on (or deadlocks with) the console lock held by normal printing.
@@ -738,6 +806,10 @@ pub fn init(base: usize, width: usize, height: usize, stride: usize, is_rgb: boo
         view_w: width,
         view_h: height,
         cells: [[b' '; MAX_COLS]; MAX_ROWS],
+        history: alloc::vec![[b' '; MAX_COLS]; HISTORY_LINES],
+        history_head: 0,
+        history_len: 0,
+        scroll_offset: 0,
         text_visible: true,
         cursor_x: (width.saturating_sub(CURSOR_W)) / 2,
         cursor_y: (height.saturating_sub(CURSOR_H)) / 2,

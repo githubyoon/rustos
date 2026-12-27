@@ -55,7 +55,7 @@ UEFI (OVMF / real firmware) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/m
     et le bouton du dock la rouvre. Cliquer à nouveau sur le bouton actif du dock masque la
     fenêtre.
   - Applications intégrées (bascule en cliquant sur les boutons du dock) :
-    - `Terminal` : fenêtre de console texte (72x32 caractères par défaut) et shell.
+    - `Terminal` : fenêtre de console texte (72x32 caractères par défaut) et shell. Page Up/Down permet de parcourir jusqu'à 512 lignes d'historique.
     - `Files` : gestionnaire de fichiers graphique RSFS. Affiche le chemin du dossier
       courant, une liste avec les dossiers en premier (taille/date), et les boutons
       `Up`/`Root`/`New Folder`/`Rename`/`Copy`/`Cut`/`Paste`/`Delete`/`Refresh` plus la
