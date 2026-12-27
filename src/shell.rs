@@ -612,6 +612,17 @@ fn print_one_command(command: &str) {
     }
     match command {
         "help" => kprintln!("help [all|shell|files|text|system|users|COMMAND]  show command help"),
+        "clear" => kprintln!("clear  clear the terminal screen"),
+        "echo" => kprintln!("echo TEXT...  print text to the terminal or pipeline"),
+        "info" => kprintln!("info  show RustOS, display, CPU, and memory information"),
+        "cpu" => kprintln!("cpu  show CPUID vendor, brand, and supported features"),
+        "mem" => kprintln!("mem  summarize the UEFI memory map"),
+        "memmap" => kprintln!("memmap  list UEFI memory map entries"),
+        "disk" => kprintln!("disk  show ATA primary-master IDENTIFY information"),
+        "history" => kprintln!("history  show recent shell commands; Up/Down recalls them"),
+        "ticks" => kprintln!("ticks  show timer ticks since boot"),
+        "uptime" => kprintln!("uptime  show time elapsed since boot"),
+        "sleep" => kprintln!("sleep SECONDS  wait using the system timer (0..60)"),
         "cd" => kprintln!("cd PATH  change directory; supports ., .., and absolute paths"),
         "date" | "time" => kprintln!("date [set YYYY-MM-DD HH:MM:SS]  show or set the RTC clock"),
         "settime" => kprintln!("settime YYYY-MM-DD HH:MM:SS  set the displayed system clock"),
@@ -620,6 +631,7 @@ fn print_one_command(command: &str) {
         "append" => kprintln!("append FILE TEXT...  append text to an RSFS file"),
         "format" | "mkfs" => kprintln!("{}  format RSFS and erase its contents", command),
         "reboot" | "shutdown" | "halt" => kprintln!("{}  control or stop the machine", command),
+        "crash" => kprintln!("crash  trigger a kernel panic (debug demonstration)"),
         "pipes" | "redirect" => help_command(command),
         _ => kprintln!("help: no command named '{}'", command),
     }
