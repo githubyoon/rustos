@@ -547,7 +547,7 @@ fn coreutils_group(command: &str) -> &'static str {
         "text"
     } else if matches!(command, "arch" | "date" | "env" | "expr" | "factor" | "false" | "hostid" | "hostname" | "nproc" | "numfmt" | "printf" | "seq" | "shuf" | "sleep" | "sync" | "time" | "true" | "tty" | "uname" | "uptime" | "yes") {
         "system"
-    } else if matches!(command, "groups" | "id" | "logname" | "passwd" | "pinky" | "printenv" | "su" | "useradd" | "users" | "who" | "whoami") {
+    } else if matches!(command, "groups" | "id" | "logname" | "passwd" | "pinky" | "printenv" | "su" | "sudo" | "useradd" | "users" | "who" | "whoami") {
         "users"
     } else {
         "other"
@@ -641,7 +641,13 @@ fn print_one_command(command: &str) {
         }
         "su" => {
             kprintln!("su [USER]");
-            kprintln!("  Switch the shell account; defaults to root.");
+            kprintln!("  Switch accounts; use 'sudo su root' to enter the root session.");
+            return;
+        }
+        "sudo" => {
+            kprintln!("sudo COMMAND [ARGS...]");
+            kprintln!("  Authenticate with the root password and run one command as root.");
+            kprintln!("  'sudo su root' enters a persistent root shell session.");
             return;
         }
         "id" => {
@@ -968,6 +974,45 @@ fn execute_stage(stage: &str, history: &History, pipe_in: Option<alloc::vec::Vec
     execute_single(cmdline.trim(), history);
     crate::coreutils::set_pipe_input(None);
     None
+}
+
+/// Authenticate against the root account and run one shell command with UID 0.
+/// Only `sudo su root` (or `sudo su`) keeps the root account active afterward.
+pub(crate) fn run_sudo(command: &str) {
+    let command = command.trim();
+    if command.is_empty() || command == "--help" {
+        kprintln!("Usage: sudo COMMAND [ARGS...]");
+        kprintln!("  Authenticate with the root password and run one command as root.");
+        kprintln!("  Use 'sudo su root' for a persistent root shell session.");
+        return;
+    }
+    let original = crate::users::account_by_uid(crate::users::current_uid());
+    if crate::users::current_uid() != 0 {
+        let Some(password) = read_secret("[sudo] root password: ") else {
+            kprintln!("sudo: authentication cancelled");
+            return;
+        };
+        if !crate::users::authenticate("root", &password) {
+            kprintln!("sudo: authentication failure");
+            return;
+        }
+    }
+    let Some(root) = crate::users::account_by_uid(0) else {
+        kprintln!("sudo: root account is unavailable");
+        return;
+    };
+    let mut words = command.split_whitespace();
+    let name = words.next().unwrap_or("");
+    let keep_root = name == "su"
+        && words.next().map(|s| s == "root").unwrap_or(true)
+        && words.next().is_none();
+    crate::users::set_current(&root);
+    execute_single(command, &History::new());
+    if !keep_root {
+        if let Some(account) = original.as_ref() {
+            crate::users::set_current(account);
+        }
+    }
 }
 
 fn execute(line: &str, history: &History) {

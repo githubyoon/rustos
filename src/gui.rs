@@ -1022,7 +1022,7 @@ fn draw_first_boot(fields: &[String], active: usize, message: &str) {
     f.text(x + 24, y + 20, "RustOS first-time setup", 0xEAF5FF);
     f.text(x + 30, y + 82, "Set the root password.", 0xAFC2D5);
     f.text(x + 30, y + 112, "Create the first user account.", 0xAFC2D5);
-    f.text(x + 30, y + 136, "Desktop starts as root.", 0xAFC2D5);
+    f.text(x + 30, y + 136, "Desktop starts as the first user.", 0xAFC2D5);
     let labels = ["Root password", "Confirm root password", "First username", "User password", "Confirm user password"];
     for (i, label) in labels.iter().enumerate() {
         let fy = y + 158 + i as i32 * 58;
@@ -1044,7 +1044,7 @@ pub fn first_boot_setup() {
     let mut active = 0usize;
     let mut message = String::new();
     draw_first_boot(&fields, active, &message);
-    crate::kprintln!("RustOS first-boot setup: enter root password, then initial username and password.");
+    crate::kprintln!("RustOS first-boot setup: set the root password and create the default user.");
     loop {
         let key = keyboard::pop().or_else(crate::serial::try_read);
         if let Some(c) = key {
@@ -1058,7 +1058,7 @@ pub fn first_boot_setup() {
                 else {
                     match crate::users::initialize(&fields[0], &fields[2], &fields[3]) {
                         Ok(()) => {
-                            crate::kprintln!("Initial accounts created. Starting the root session.");
+                            crate::kprintln!("Initial accounts created. Starting the {} session.", fields[2]);
                             return;
                         }
                         Err(e) => { message.push_str(e); }

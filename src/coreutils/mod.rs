@@ -88,8 +88,8 @@ pub const COMMAND_NAMES: &[&str] = &[
     "nproc",
     "numfmt",
     "od",
-    "paste",
     "passwd",
+    "paste",
     "pathchk",
     "pinky",
     "pr",
@@ -116,8 +116,9 @@ pub const COMMAND_NAMES: &[&str] = &[
     "stat",
     "stdbuf",
     "stty",
-    "sum",
     "su",
+    "sudo",
+    "sum",
     "sync",
     "tac",
     "tail",
@@ -204,6 +205,7 @@ pub fn dispatch(cmd: &str, rest: &str) -> bool {
         "shuf" => cmd_shuf(rest),
         "sleep" => cmd_sleep(rest),
         "su" => cmd_su(rest),
+        "sudo" => crate::shell::run_sudo(rest),
         "split" => text::cmd_split(rest),
         "sort" => text::cmd_sort(rest),
         "stat" => fs::cmd_stat(rest),
@@ -1843,6 +1845,10 @@ fn cmd_su(rest: &str) {
         return;
     };
     let current_uid = crate::users::current_uid();
+    if account.uid == 0 && current_uid != 0 {
+        kprintln!("su: use 'sudo su root' to enter the root session");
+        return;
+    }
     if current_uid != 0 && current_uid != account.uid {
         let Some(password) = crate::shell::read_secret("Password: ") else {
             kprintln!("su: authentication cancelled");

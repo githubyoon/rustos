@@ -341,7 +341,7 @@ implementaciones de coreutils.
 `pathchk`, `passwd`, `pinky`, `pr`, `printenv`, `printf`, `ptx`, `pwd`, `readlink`,
 `realpath`, `rm`, `rmdir`, `runcon`, `seq`, `sha1sum`, `sha224sum`,
 `sha256sum`, `sha384sum`, `sha512sum`, `shred`, `shuf`, `sleep`, `sort`,
-`split`, `stat`, `stdbuf`, `stty`, `sum`, `su`, `sync`, `tac`, `tail`, `tee`,
+`split`, `stat`, `stdbuf`, `stty`, `sum`, `su`, `sudo`, `sync`, `tac`, `tail`, `tee`,
 `test`, `time`, `timeout`, `touch`, `tr`, `true`, `truncate`, `tsort`,
 `tty`, `uname`, `unexpand`, `uniq`, `unlink`, `uptime`, `useradd`, `users`, `vdir`,
 `wc`, `who`, `whoami`, `yes`.
@@ -349,7 +349,7 @@ implementaciones de coreutils.
 
 Los comandos compatibles con GNU coreutils están integrados en el kernel Rust `no_std` bajo `src/coreutils/`. La compatibilidad depende del comando y de sus opciones; no están disponibles las funciones que el entorno bare metal aún no ofrece, como control de procesos, enlaces simbólicos, nodos de dispositivo y contextos SELinux.
 
-En el primer arranque con RSFS vacío se define la contraseña de root y se crea la primera cuenta. Las cuentas y los hashes con sal se guardan en `/etc/passwd` con modo `0600`. El sistema inicia como root. Añada cuentas con `useradd [-m] [-u UID] [-g GID] NAME`; las cuentas nuevas quedan bloqueadas hasta que root configure una contraseña con `passwd NAME`. `su NAME` cambia la cuenta de la shell: root puede hacerlo sin contraseña y los demás deben autenticarse. RSFS aplica permisos de lectura/escritura y búsqueda de directorios según propietario, grupo y otros; root omite estas comprobaciones. El contexto de cuenta vive en el kernel y no aísla procesos ni protege frente al código del kernel o al acceso físico al disco.
+En el primer arranque con RSFS vacío se define la contraseña de root y se crea la primera cuenta. Las cuentas y los hashes con sal se guardan en `/etc/passwd` con modo `0600`. El sistema inicia con la primera cuenta de usuario. `sudo COMANDO` autentica con la contraseña de root y ejecuta un comando con privilegios de root; `sudo su root` abre una sesión root persistente y `su root` directo se rechaza. Añada cuentas con `sudo useradd [-m] [-u UID] [-g GID] NAME`; las nuevas cuentas quedan bloqueadas hasta que `sudo passwd NAME` configure una contraseña. RSFS aplica permisos de lectura/escritura y búsqueda de directorios según propietario, grupo y otros; root omite estas comprobaciones. El contexto de cuenta vive en el kernel y no aísla procesos ni protege frente al código del kernel o al acceso físico al disco.
 
 `grep` admite expresiones regulares básicas (`.`, `*`, `^`, `$`) y opciones comunes como
 `-i`, `-v`, `-n`, `-c`, `-l`, `-F`, `-x` y `-w`. `tr` admite rangos de bytes,

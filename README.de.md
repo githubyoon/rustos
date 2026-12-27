@@ -334,7 +334,7 @@ gleichem Namen — `cat`, `cp`, `date`, `df`, `echo`, `ls`, `mkdir`, `mv`, `pwd`
 `pathchk`, `pinky`, `pr`, `printenv`, `printf`, `ptx`, `pwd`, `readlink`,
 `realpath`, `rm`, `rmdir`, `runcon`, `seq`, `sha1sum`, `sha224sum`,
 `sha256sum`, `sha384sum`, `sha512sum`, `shred`, `shuf`, `sleep`, `sort`,
-`split`, `stat`, `stdbuf`, `stty`, `sum`, `sync`, `tac`, `tail`, `tee`,
+`split`, `stat`, `stdbuf`, `stty`, `su`, `sudo`, `sum`, `sync`, `tac`, `tail`, `tee`,
 `test`, `time`, `timeout`, `touch`, `tr`, `true`, `truncate`, `tsort`,
 `tty`, `uname`, `unexpand`, `uniq`, `unlink`, `uptime`, `useradd`, `users`, `vdir`,
 `wc`, `who`, `whoami`, `yes`.
@@ -342,7 +342,7 @@ gleichem Namen — `cat`, `cp`, `date`, `df`, `echo`, `ls`, `mkdir`, `mv`, `pwd`
 
 GNU-coreutils-kompatible Befehle sind als integrierter `no_std`-Rust-Kernelcode unter `src/coreutils/` enthalten. Der Kompatibilitätsumfang unterscheidet sich je nach Befehl und Option. Funktionen, die die Bare-Metal-Umgebung nicht bereitstellt, etwa Prozesssteuerung, symbolische Links, Gerätedateien und SELinux-Kontexte, sind nicht verfügbar.
 
-Beim ersten Start mit einem leeren RSFS-Datenträger fragt der Einrichtungsdialog nach dem root-Passwort und erstellt das erste Konto. Konten und gesalzene Passwort-Hashes liegen in `/etc/passwd` (Modus `0600`). Das System startet als root. `useradd [-m] [-u UID] [-g GID] NAME` legt ein gesperrtes Konto an; root setzt dessen Passwort mit `passwd NAME`. `su NAME` wechselt das Shell-Konto; root braucht kein Passwort, andere Konten müssen sich authentifizieren. `passwd` ändert das eigene Passwort, root kann jedes Konto ändern. RSFS setzt Lese-/Schreibrechte für Eigentümer, Gruppe und andere sowie Verzeichnis-Suchrechte durch; root umgeht diese Prüfungen. Das ist ein Konto-Kontext im Kernel ohne Prozessisolation und keine Sicherheitsgrenze gegenüber Kernel-Code oder physischem Datenträgerzugriff.
+Beim ersten Start mit einem leeren RSFS-Datenträger fragt der Einrichtungsdialog nach dem root-Passwort und erstellt das erste Konto. Konten und gesalzene Passwort-Hashes liegen in `/etc/passwd` (Modus `0600`). Das System startet mit dem ersten Benutzerkonto. `sudo BEFEHL` prüft das root-Passwort und führt einen Befehl mit root-Rechten aus; `sudo su root` öffnet eine dauerhafte root-Sitzung, direktes `su root` wird verweigert. `sudo useradd [-m] [-u UID] [-g GID] NAME` legt gesperrte Konten an; root setzt deren Passwort mit `sudo passwd NAME`. RSFS setzt Lese-/Schreibrechte für Eigentümer, Gruppe und andere sowie Verzeichnis-Suchrechte durch; root umgeht diese Prüfungen. Das ist ein Konto-Kontext im Kernel ohne Prozessisolation und keine Sicherheitsgrenze gegenüber Kernel-Code oder physischem Datenträgerzugriff.
 
 `grep` unterstützt grundlegende reguläre Ausdrücke (`.`, `*`, `^`, `$`) und gängige
 Optionen wie `-i`, `-v`, `-n`, `-c`, `-l`, `-F`, `-x` und `-w`. `tr` unterstützt

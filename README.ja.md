@@ -295,7 +295,7 @@ GTK ウィンドウサイズとゲストフレームバッファが 1:1 ピク�
 `pathchk`, `passwd`, `pinky`, `pr`, `printenv`, `printf`, `ptx`, `pwd`, `readlink`,
 `realpath`, `rm`, `rmdir`, `runcon`, `seq`, `sha1sum`, `sha224sum`,
 `sha256sum`, `sha384sum`, `sha512sum`, `shred`, `shuf`, `sleep`, `sort`,
-`split`, `stat`, `stdbuf`, `stty`, `sum`, `su`, `sync`, `tac`, `tail`, `tee`,
+`split`, `stat`, `stdbuf`, `stty`, `sum`, `su`, `sudo`, `sync`, `tac`, `tail`, `tee`,
 `test`, `time`, `timeout`, `touch`, `tr`, `true`, `truncate`, `tsort`,
 `tty`, `uname`, `unexpand`, `uniq`, `unlink`, `uptime`, `useradd`, `users`, `vdir`,
 `wc`, `who`, `whoami`, `yes`.
@@ -303,7 +303,7 @@ GTK ウィンドウサイズとゲストフレームバッファが 1:1 ピク�
 
 GNU coreutils 互換コマンドは `src/coreutils/` 配下の `no_std` Rust カーネル組み込み機能として提供されます。互換範囲はコマンドやオプションによって異なり、プロセス制御、シンボリックリンク、デバイスノード、SELinux コンテキストなど現在のベアメタル環境にない機能は利用できません。
 
-RSFS が空の状態で初回起動すると root パスワードと最初のユーザーを設定します。ソルト付きパスワードハッシュはモード `0600` の `/etc/passwd` に保存されます。起動後は root セッションです。`useradd [-m] [-u UID] [-g GID] NAME` でユーザーを追加できますが、新規アカウントは root が `passwd NAME` でパスワードを設定するまでロックされます。`su NAME` でシェルのアカウントを切り替えられ、root はパスワードなし、他のユーザーは認証が必要です。RSFS はファイルの所有者/グループ/その他の読み書き権限とディレクトリの検索権限を適用し、root はチェックを回避します。これはカーネル内のアカウント文脈であり、プロセス分離ではないため、カーネルコードや物理ディスクに対するセキュリティ境界ではありません。
+RSFS が空の状態で初回起動すると root パスワードと最初のユーザーを設定します。ソルト付きパスワードハッシュはモード `0600` の `/etc/passwd` に保存されます。起動後は最初に作成した一般ユーザーのセッションです。`sudo COMMAND` は root パスワードを確認してコマンドを root 権限で1回実行し、`sudo su root` は root セッションに切り替えます。直接の `su root` は拒否されます。`sudo useradd [-m] [-u UID] [-g GID] NAME` でユーザーを追加でき、新規アカウントは `sudo passwd NAME` でパスワードを設定するまでロックされます。RSFS はファイルの所有者/グループ/その他の読み書き権限とディレクトリの検索権限を適用し、root はチェックを回避します。これはカーネル内のアカウント文脈であり、プロセス分離ではないため、カーネルコードや物理ディスクに対するセキュリティ境界ではありません。
 
 `grep` は基本正規表現 (`.`, `*`, `^`, `$`) と `-i`, `-v`, `-n`, `-c`, `-l`, `-F`, `-x`,
 `-w` などの一般的なオプションに対応します。`tr` はバイト範囲、変換、削除、重複圧縮に対応し、

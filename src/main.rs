@@ -315,6 +315,7 @@ fn main() -> Status {
         // console viewport before the boot summary and shell prompt appear.
         gui::init();
     }
+    users::activate_default();
     match rsfs::stats() {
         Ok(s) => kprintln!(
             "  [ok] RSFS mounted: {} KiB, {} file(s), {} KiB free",

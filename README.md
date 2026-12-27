@@ -339,7 +339,7 @@ coreutils implementations.
 `pathchk`, `passwd`, `pinky`, `pr`, `printenv`, `printf`, `ptx`, `pwd`, `readlink`,
 `realpath`, `rm`, `rmdir`, `runcon`, `seq`, `sha1sum`, `sha224sum`,
 `sha256sum`, `sha384sum`, `sha512sum`, `shred`, `shuf`, `sleep`, `sort`,
-`split`, `stat`, `stdbuf`, `stty`, `sum`, `su`, `sync`, `tac`, `tail`, `tee`,
+`split`, `stat`, `stdbuf`, `stty`, `sum`, `su`, `sudo`, `sync`, `tac`, `tail`, `tee`,
 `test`, `time`, `timeout`, `touch`, `tr`, `true`, `truncate`, `tsort`,
 `tty`, `uname`, `unexpand`, `uniq`, `unlink`, `uptime`, `useradd`, `users`, `vdir`,
 `wc`, `who`, `whoami`, `yes`.
@@ -347,7 +347,7 @@ coreutils implementations.
 
 GNU coreutils-compatible commands are built into the `no_std` Rust kernel under `src/coreutils/`; compatibility varies by command and options requiring unavailable facilities (process control, symbolic links, device nodes, SELinux contexts) are not available.
 
-On the first boot with a blank RSFS volume, setup asks for a root password and creates the first user account. Account records and salted password hashes are stored in `/etc/passwd` (mode `0600`). The system starts in the root session. Add accounts with `useradd [-m] [-u UID] [-g GID] NAME`; new accounts start locked until root sets a password with `passwd NAME`. `su NAME` switches the shell account; root can switch without a password, while other accounts must authenticate. `passwd` changes the current account password, and root can change any account password. RSFS enforces owner/group/other read, write, and directory-search bits for file operations; root bypasses these checks. This is kernel-level account context, not process isolation, and permissions are not a security boundary against kernel code or physical disk access.
+On the first boot with a blank RSFS volume, setup asks for a root password and creates the first user account. Account records and salted password hashes are stored in `/etc/passwd` (mode `0600`). The system starts as that first user. Use `sudo COMMAND` to authenticate with the root password and run one command as root; `sudo su root` enters a persistent root session, while direct `su root` is refused. Add accounts with `sudo useradd [-m] [-u UID] [-g GID] NAME`; new accounts start locked until root sets a password with `sudo passwd NAME`. `passwd` changes the current account password. RSFS enforces owner/group/other read, write, and directory-search bits for file operations; root bypasses these checks. This is kernel-level account context, not process isolation, and permissions are not a security boundary against kernel code or physical disk access.
 
 `grep` supports basic regular expressions (`.`, `*`, `^`, `$`) and common
 options such as `-i`, `-v`, `-n`, `-c`, `-l`, `-F`, `-x`, and `-w`. `tr`

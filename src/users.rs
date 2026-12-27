@@ -1,8 +1,8 @@
 //! Persistent RustOS user accounts.
 //!
-//! This is an account database, not a privilege-separated process model yet:
-//! the interactive RustOS session runs as root. Account IDs and passwords are
-//! persisted so user-related commands and file ownership have real records.
+//! Accounts and password hashes persist in RSFS. The interactive shell starts
+//! as UID 1000; privileged commands use a root-password-checked sudo path.
+//! This kernel has no privilege-separated process model.
 
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -103,6 +103,20 @@ pub fn initialize(root_password: &str, username: &str, user_password: &str) -> R
     crate::rsfs::mkdir_all(&format!("/home/{}", username)).map_err(|_| "cannot create initial home directory")?;
     let _ = crate::rsfs::set_metadata(&format!("/home/{}", username), Some(0o700), Some(1000), Some(1000));
     write_accounts(&[root, user])
+}
+
+/// Start an interactive session as the first configured non-root account.
+pub fn activate_default() {
+    if let Some(account) = account_by_uid(1000) {
+        set_current(&account);
+        let home = format!("/home/{}", account.name);
+        if crate::rsfs::cd(&home).is_err() {
+            let _ = crate::rsfs::cd("/");
+        }
+    } else if let Some(root) = account_by_uid(0) {
+        set_current(&root);
+        let _ = crate::rsfs::cd("/");
+    }
 }
 
 pub fn add(name: &str, uid: Option<u32>, gid: Option<u32>, create_home: bool) -> Result<Account, &'static str> {

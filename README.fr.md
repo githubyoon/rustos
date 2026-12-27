@@ -346,7 +346,7 @@ implémentations coreutils.
 `pathchk`, `pinky`, `pr`, `printenv`, `printf`, `ptx`, `pwd`, `readlink`,
 `realpath`, `rm`, `rmdir`, `runcon`, `seq`, `sha1sum`, `sha224sum`,
 `sha256sum`, `sha384sum`, `sha512sum`, `shred`, `shuf`, `sleep`, `sort`,
-`split`, `stat`, `stdbuf`, `stty`, `sum`, `sync`, `tac`, `tail`, `tee`,
+`split`, `stat`, `stdbuf`, `stty`, `su`, `sudo`, `sum`, `sync`, `tac`, `tail`, `tee`,
 `test`, `time`, `timeout`, `touch`, `tr`, `true`, `truncate`, `tsort`,
 `tty`, `uname`, `unexpand`, `uniq`, `unlink`, `uptime`, `useradd`, `users`, `vdir`,
 `wc`, `who`, `whoami`, `yes`.
@@ -354,7 +354,7 @@ implémentations coreutils.
 
 Les commandes compatibles avec GNU coreutils sont intégrées au noyau Rust `no_std` sous `src/coreutils/`. La compatibilité varie selon les commandes et leurs options. Les fonctions absentes de l\'environnement bare metal, comme le contrôle des processus, les liens symboliques, les fichiers spéciaux et les contextes SELinux, ne sont pas disponibles.
 
-Au premier démarrage avec un volume RSFS vierge, l’assistant demande un mot de passe root et crée le premier compte. Les comptes et les empreintes salées sont enregistrés dans `/etc/passwd` (mode `0600`). Le système démarre dans la session root. `useradd [-m] [-u UID] [-g GID] NAME` crée un compte verrouillé; root définit son mot de passe avec `passwd NAME`. `su NAME` change le compte du shell; root n’a pas besoin de s’authentifier, les autres comptes doivent le faire. `passwd` change le mot de passe courant et root peut modifier tous les comptes. RSFS applique les droits de lecture/écriture propriétaire-groupe-autres et la recherche des répertoires; root contourne ces contrôles. Il s’agit d’un contexte de compte dans le noyau, sans isolation des processus ni frontière de sécurité contre le code du noyau ou l’accès physique au disque.
+Au premier démarrage avec un volume RSFS vierge, l’assistant demande un mot de passe root et crée le premier compte. Les comptes et les empreintes salées sont enregistrés dans `/etc/passwd` (mode `0600`). Le système démarre avec le premier compte utilisateur. `sudo COMMANDE` vérifie le mot de passe root et exécute une commande avec les droits root; `sudo su root` ouvre une session root persistante, tandis que `su root` direct est refusé. Ajoutez des comptes avec `sudo useradd [-m] [-u UID] [-g GID] NAME`; ils restent verrouillés jusqu’à la définition d’un mot de passe avec `sudo passwd NAME`. RSFS applique les droits de lecture/écriture propriétaire-groupe-autres et la recherche des répertoires; root contourne ces contrôles. Il s’agit d’un contexte de compte dans le noyau, sans isolation des processus ni frontière de sécurité contre le code du noyau ou l’accès physique au disque.
 
 `grep` prend en charge les expressions régulières de base (`.`, `*`, `^`, `$`) et des
 options courantes comme `-i`, `-v`, `-n`, `-c`, `-l`, `-F`, `-x` et `-w`. `tr` prend en

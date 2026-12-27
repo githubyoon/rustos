@@ -282,7 +282,7 @@ Shell 还提供 GNU coreutils 兼容命令。与现有 shell 命令同名的 —
 `pathchk`, `passwd`, `pinky`, `pr`, `printenv`, `printf`, `ptx`, `pwd`, `readlink`,
 `realpath`, `rm`, `rmdir`, `runcon`, `seq`, `sha1sum`, `sha224sum`,
 `sha256sum`, `sha384sum`, `sha512sum`, `shred`, `shuf`, `sleep`, `sort`,
-`split`, `stat`, `stdbuf`, `stty`, `sum`, `su`, `sync`, `tac`, `tail`, `tee`,
+`split`, `stat`, `stdbuf`, `stty`, `sum`, `su`, `sudo`, `sync`, `tac`, `tail`, `tee`,
 `test`, `time`, `timeout`, `touch`, `tr`, `true`, `truncate`, `tsort`,
 `tty`, `uname`, `unexpand`, `uniq`, `unlink`, `uptime`, `useradd`, `users`, `vdir`,
 `wc`, `who`, `whoami`, `yes`.
@@ -290,7 +290,7 @@ Shell 还提供 GNU coreutils 兼容命令。与现有 shell 命令同名的 —
 
 GNU coreutils 兼容命令以内置 `no_std` Rust 内核代码的形式位于 `src/coreutils/`。不同命令和选项的兼容程度不同；当前裸机环境不具备的进程控制、符号链接、设备节点和 SELinux 上下文功能不可用。
 
-首次使用空白 RSFS 分区启动时会设置 root 密码并创建第一个用户。账户和加盐密码哈希保存在权限为 `0600` 的 `/etc/passwd`。系统以 root 会话启动。使用 `useradd [-m] [-u UID] [-g GID] NAME` 添加账户；新账户在 root 使用 `passwd NAME` 设置密码前处于锁定状态。`su NAME` 可切换 shell 账户；root 无需密码，其他账户需要验证。RSFS 会对文件读写和目录搜索应用所有者/组/其他权限，root 可绕过检查。这是内核中的账户上下文，不提供进程隔离，也不能防范内核代码或直接读取磁盘的访问。
+首次使用空白 RSFS 分区启动时会设置 root 密码并创建第一个用户。账户和加盐密码哈希保存在权限为 `0600` 的 `/etc/passwd`。系统以首个创建的普通用户启动。`sudo COMMAND` 验证 root 密码后以 root 权限运行一条命令；`sudo su root` 可进入持久 root 会话，直接执行 `su root` 会被拒绝。使用 `sudo useradd [-m] [-u UID] [-g GID] NAME` 添加账户；新账户在使用 `sudo passwd NAME` 设置密码前处于锁定状态。RSFS 会对文件读写和目录搜索应用所有者/组/其他权限，root 可绕过检查。这是内核中的账户上下文，不提供进程隔离，也不能防范内核代码或直接读取磁盘的访问。
 
 `grep` 支持基本正则表达式 (`.`, `*`, `^`, `$`) 和常见选项如 `-i`, `-v`, `-n`,
 `-c`, `-l`, `-F`, `-x`, `-w`。`tr` 支持字节范围、转换、删除和压缩；`tee` 将管道
