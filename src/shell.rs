@@ -1,7 +1,7 @@
 //! A tiny line-based kernel shell with command history and Tab completion.
 
 use alloc::string::String;
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use crate::interrupts::TIMER_HZ;
 use crate::keyboard::{KEY_DOWN, KEY_UP};
 use crate::{kprint, kprintln};
@@ -107,6 +107,10 @@ struct PendingSave {
 }
 
 static PENDING_SAVE: Mutex<Option<PendingSave>> = Mutex::new(None);
+static SUDO_AUTH_VALID: AtomicBool = AtomicBool::new(false);
+static SUDO_AUTH_UID: AtomicU32 = AtomicU32::new(u32::MAX);
+static SUDO_AUTH_TICK: AtomicU64 = AtomicU64::new(0);
+const SUDO_AUTH_WINDOW_TICKS: u64 = 15 * 60 * TIMER_HZ;
 
 fn pending_save() -> bool {
     PENDING_SAVE.lock().is_some()
@@ -647,6 +651,7 @@ fn print_one_command(command: &str) {
         "sudo" => {
             kprintln!("sudo COMMAND [ARGS...]");
             kprintln!("  Authenticate with the root password and run one command as root.");
+            kprintln!("  Cache authentication for this account for 15 minutes.");
             kprintln!("  'sudo su root' enters a persistent root shell session.");
             return;
         }
@@ -983,11 +988,13 @@ pub(crate) fn run_sudo(command: &str) {
     if command.is_empty() || command == "--help" {
         kprintln!("Usage: sudo COMMAND [ARGS...]");
         kprintln!("  Authenticate with the root password and run one command as root.");
+        kprintln!("  Successful authentication is cached for this account for 15 minutes.");
         kprintln!("  Use 'sudo su root' for a persistent root shell session.");
         return;
     }
     let original = crate::users::account_by_uid(crate::users::current_uid());
-    if crate::users::current_uid() != 0 {
+    let caller_uid = crate::users::current_uid();
+    if caller_uid != 0 && !sudo_auth_is_valid(caller_uid) {
         let Some(password) = read_secret("[sudo] root password: ") else {
             kprintln!("sudo: authentication cancelled");
             return;
@@ -996,6 +1003,9 @@ pub(crate) fn run_sudo(command: &str) {
             kprintln!("sudo: authentication failure");
             return;
         }
+        SUDO_AUTH_UID.store(caller_uid, Ordering::Relaxed);
+        SUDO_AUTH_TICK.store(crate::interrupts::TICKS.load(Ordering::Relaxed), Ordering::Relaxed);
+        SUDO_AUTH_VALID.store(true, Ordering::Release);
     }
     let Some(root) = crate::users::account_by_uid(0) else {
         kprintln!("sudo: root account is unavailable");
@@ -1012,6 +1022,22 @@ pub(crate) fn run_sudo(command: &str) {
         if let Some(account) = original.as_ref() {
             crate::users::set_current(account);
         }
+    }
+}
+
+fn sudo_auth_is_valid(uid: u32) -> bool {
+    if !SUDO_AUTH_VALID.load(Ordering::Acquire)
+        || SUDO_AUTH_UID.load(Ordering::Relaxed) != uid
+    {
+        return false;
+    }
+    let now = crate::interrupts::TICKS.load(Ordering::Relaxed);
+    let authenticated_at = SUDO_AUTH_TICK.load(Ordering::Relaxed);
+    if now.saturating_sub(authenticated_at) < SUDO_AUTH_WINDOW_TICKS {
+        true
+    } else {
+        SUDO_AUTH_VALID.store(false, Ordering::Release);
+        false
     }
 }
 
