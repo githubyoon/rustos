@@ -459,7 +459,9 @@ fn help_command(topic: &str) {
             kprintln!("  command >> FILE           append to an RSFS file");
             kprintln!("  command < FILE            use an RSFS file as input");
             kprintln!("  Up/Down                   browse history; Tab completes command names");
-            kprintln!("  Terminal: drag to select text; Ctrl+Shift+C copies, Ctrl+Shift+V pastes");
+            kprintln!("  Terminal: drag over text to select it");
+            kprintln!("    Ctrl+Shift+C copies selected text to RustOS's internal clipboard");
+            kprintln!("    Ctrl+Shift+V types clipboard text into the shell input");
             kprintln!("Desktop: click dock icons to open apps; mouse wheel or Page Up/Down scrolls the terminal.");
             kprintln!("Try: help grep, help chmod, help pipes");
         }
@@ -470,6 +472,9 @@ fn help_command(topic: &str) {
             kprintln!("  <       read command input from an RSFS file");
             kprintln!("  Tab     complete command names");
             kprintln!("  Up/Down browse command history");
+            kprintln!("  Terminal mouse drag selects text");
+            kprintln!("  Ctrl+Shift+C copies selected text to RustOS's internal clipboard");
+            kprintln!("  Ctrl+Shift+V inserts clipboard text into the shell input");
         }
         "pipes" => {
             kprintln!("Pipeline syntax: COMMAND | COMMAND [| COMMAND ...]");
@@ -613,6 +618,12 @@ fn print_one_command(command: &str) {
     }
     match command {
         "help" => kprintln!("help [all|shell|files|text|system|users|COMMAND]  show command help"),
+        "terminal" => {
+            kprintln!("Terminal text selection and clipboard:");
+            kprintln!("  Drag the mouse over terminal text to select characters.");
+            kprintln!("  Ctrl+Shift+C copies the selection to RustOS's internal clipboard.");
+            kprintln!("  Ctrl+Shift+V inserts clipboard text into the shell input.");
+        }
         "clear" => kprintln!("clear  clear the terminal screen"),
         "echo" => kprintln!("echo TEXT...  print text to the terminal or pipeline"),
         "info" => kprintln!("info  show RustOS, display, CPU, and memory information"),
