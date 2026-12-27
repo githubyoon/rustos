@@ -58,6 +58,8 @@ UEFI (OVMF / real firmware) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/m
       `Copy`/`Cut`/`Paste`/`Delete`/`Refresh` buttons plus paging. Click to
       select, double-click (or Enter) to enter folders, arrow-key navigation,
       Backspace to go up, and `Ctrl+C`/`Ctrl+X`/`Ctrl+V`/`Ctrl+R` shortcuts.
+      Drag a file or folder onto another folder to move it; copy/paste works
+      for files, while folders can be moved with drag or `Cut`/`Paste`.
       Every change is written immediately to RSFS and shared with the shell
       (folders move via `Cut`/`Paste`; only empty folders can be deleted).
     - `Paint`: draw with mouse drag on a 760x420 canvas. 12-color palette,

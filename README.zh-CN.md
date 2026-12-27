@@ -51,8 +51,8 @@ UEFI (OVMF / 真实固件) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/ma
       (大小/日期)，以及 `Up`/`Root`/`New Folder`/`Rename`/`Copy`/`Cut`/`Paste`/
       `Delete`/`Refresh` 按钮和分页。单击选择，双击 (或 Enter) 进入文件夹，方向键
       导航，Backspace 返回上级，支持 `Ctrl+C`/`Ctrl+X`/`Ctrl+V`/`Ctrl+R` 快捷键。
-      所有更改立即写入 RSFS 并与 shell 共享 (文件夹通过 `Cut`/`Paste` 移动；只有空
-      文件夹才能删除)。
+      所有更改立即写入 RSFS 并与 shell 共享。可将文件或文件夹拖到另一个文件夹中移动；
+      文件支持复制/粘贴，文件夹可通过拖动或 `Cut`/`Paste` 移动 (只有空文件夹才能删除)。
     - `Paint`：在 760x420 画布上按住鼠标拖动绘制。12 色调色板、S/M/L 画笔、
       `Clear canvas` 和 `Save BMP...` (保存对话框显示当前文件夹，支持进入/返回上级
       文件夹、跳到根目录、分页、创建文件夹、选择文件和输入文件名；图像编码为 24 位

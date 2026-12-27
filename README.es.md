@@ -61,7 +61,8 @@ UEFI (OVMF / firmware real) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/m
       doble clic (o Enter) para entrar en carpetas, navegación con flechas, Backspace para
       subir y atajos `Ctrl+C`/`Ctrl+X`/`Ctrl+V`/`Ctrl+R`. Cada cambio se escribe
       inmediatamente en RSFS y se comparte con el shell (las carpetas se mueven con
-      `Cut`/`Paste`; solo se pueden borrar carpetas vacías).
+      `Cut`/`Paste`; solo se pueden borrar carpetas vacías). Arrastre un archivo o carpeta
+      sobre otra carpeta para moverlo; los archivos admiten copiar/pegar.
     - `Paint`: dibuja arrastrando el ratón sobre un lienzo de 760x420. Paleta de 12 colores,
       pinceles S/M/L, `Clear canvas` y `Save BMP...` (el diálogo de guardado muestra la
       carpeta actual y permite entrar/subir de carpeta, ir a la raíz, paginar, crear una

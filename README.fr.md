@@ -63,7 +63,9 @@ UEFI (OVMF / real firmware) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/m
       dossiers, navigation aux flèches, Retour arrière pour remonter et raccourcis
       `Ctrl+C`/`Ctrl+X`/`Ctrl+V`/`Ctrl+R`. Chaque modification est écrite immédiatement
       dans RSFS et partagée avec le shell (les dossiers se déplacent via `Cut`/`Paste` ;
-      seuls les dossiers vides peuvent être supprimés).
+      seuls les dossiers vides peuvent être supprimés). Faites glisser un fichier ou un
+      dossier sur un autre dossier pour le déplacer ; les fichiers prennent en charge
+      copier/coller.
     - `Paint` : dessin au glisser-déposer de la souris sur un canevas 760x420. Palette de
       12 couleurs, pinceaux S/M/L, `Clear canvas` et `Save BMP...` (la boîte de dialogue
       d'enregistrement affiche le dossier courant et permet d'entrer/remonter dans les

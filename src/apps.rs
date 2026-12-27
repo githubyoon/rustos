@@ -2026,4 +2026,4 @@ pub fn snake_render(state: &SnakeState) {
 
 #[path = "files_app.rs"]
 mod files_app;
-pub use files_app::{files_attach, files_key, files_press, files_render, FilesState};
+pub use files_app::{files_attach, files_drag, files_key, files_press, files_release, files_render, FilesState};

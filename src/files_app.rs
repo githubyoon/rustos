@@ -46,6 +46,10 @@ pub struct FilesState {
     entries: Vec<crate::rsfs::FileInfo>,
     page: usize,
     sel: Option<usize>,
+    drag_source: Option<usize>,
+    drag_start: (i32, i32),
+    drag_moved: bool,
+    drag_open_on_release: bool,
     mode: u8,
     input: [u8; 32],
     input_len: usize,
@@ -77,6 +81,10 @@ impl FilesState {
             entries: Vec::new(),
             page: 0,
             sel: None,
+            drag_source: None,
+            drag_start: (0, 0),
+            drag_moved: false,
+            drag_open_on_release: false,
             mode: F_MODE_BROWSE,
             input: [0; 32],
             input_len: 0,
@@ -493,6 +501,9 @@ pub fn files_attach(state: &mut FilesState) {
     state.mode = F_MODE_BROWSE;
     state.input_len = 0;
     state.sel = None;
+    state.drag_source = None;
+    state.drag_moved = false;
+    state.drag_open_on_release = false;
     state.refresh();
     state.clear_message();
 }
@@ -500,6 +511,9 @@ pub fn files_attach(state: &mut FilesState) {
 /// Handle a mouse press inside the Files app canvas. Returns true when the
 /// app view needs a full redraw.
 pub fn files_press(state: &mut FilesState, lx: i32, ly: i32) -> bool {
+    state.drag_source = None;
+    state.drag_moved = false;
+    state.drag_open_on_release = false;
     if state.mode != F_MODE_BROWSE {
         return false;
     }
@@ -562,15 +576,97 @@ pub fn files_press(state: &mut FilesState, lx: i32, ly: i32) -> bool {
             let idx = state.page * state.per_page() + (row - parent_offset);
             if idx < state.entries.len() {
                 let e = state.entries[idx];
-                if state.sel == Some(idx) && e.is_dir {
-                    state.set_folder(e.id);
-                } else {
-                    state.sel = Some(idx);
-                    state.clear_message();
-                }
+                state.drag_open_on_release = state.sel == Some(idx) && e.is_dir;
+                state.sel = Some(idx);
+                state.drag_source = Some(idx);
+                state.drag_start = (lx, ly);
+                state.clear_message();
             }
         }
         return true;
+    }
+    false
+}
+
+/// Track a held file-list item while the pointer moves. The filesystem update
+/// happens on release, after the destination folder is known.
+pub fn files_drag(state: &mut FilesState, lx: i32, ly: i32) {
+    if state.drag_source.is_some()
+        && ((lx - state.drag_start.0).abs() >= 6 || (ly - state.drag_start.1).abs() >= 6)
+    {
+        state.drag_moved = true;
+    }
+}
+
+/// Finish a file drag, moving the source into a directory row under the
+/// pointer. A click on an already-selected directory still opens it.
+pub fn files_release(state: &mut FilesState, lx: i32, ly: i32) -> bool {
+    let Some(source_idx) = state.drag_source.take() else {
+        return false;
+    };
+    let Some(source) = state.entries.get(source_idx).copied() else {
+        return false;
+    };
+    let moved = state.drag_moved;
+    let open_on_release = state.drag_open_on_release;
+    state.drag_moved = false;
+    state.drag_open_on_release = false;
+
+    if moved {
+        let target = if lx >= F_LIST_X
+            && lx < F_LIST_X + F_LIST_W
+            && ly >= F_LIST_Y
+            && ly < F_LIST_Y + (F_LIST_ROWS as i32) * F_ROW_H
+        {
+            let row = ((ly - F_LIST_Y) / F_ROW_H) as usize;
+            let parent_offset = usize::from(state.folder_id != 0);
+            row.checked_sub(parent_offset)
+                .and_then(|visible| state.entries.get(state.page * state.per_page() + visible))
+                .filter(|entry| entry.is_dir)
+                .copied()
+        } else {
+            None
+        };
+        let Some(target) = target else {
+            state.set_message("drop onto a folder to move", true);
+            return true;
+        };
+        if target.id == source.id {
+            state.set_message("cannot drop an item onto itself", true);
+            return true;
+        }
+        let Some(source_path) = state.entry_path(source_idx) else {
+            state.set_message("cannot resolve source path", true);
+            return true;
+        };
+        let target_path = match crate::rsfs::dir_path(target.id) {
+            Ok(path) => path,
+            Err(e) => {
+                state.set_message(e.message(), true);
+                return true;
+            }
+        };
+        return match crate::rsfs::rename(&source_path, &target_path) {
+            Ok(()) => {
+                state.refresh();
+                state.sel = None;
+                let mut tb = TextBuf::new();
+                let _ = core::fmt::write(
+                    &mut tb,
+                    format_args!("Moved {} into {}", source.name_str(), target.name_str()),
+                );
+                state.set_message(tb.as_str(), false);
+                true
+            }
+            Err(e) => {
+                state.set_message(e.message(), true);
+                true
+            }
+        };
+    }
+
+    if open_on_release && state.sel == Some(source_idx) {
+        return state.open_selected();
     }
     false
 }
@@ -823,7 +919,7 @@ pub fn files_render(state: &FilesState) {
             c.text(
                 24,
                 410,
-                "Click select | Enter open | Ctrl+C/X/V | Ctrl+R refresh",
+                "Click select/open | Drag to move | Ctrl+C/X/V | Ctrl+R",
                 2,
                 C_MUTED,
                 None,

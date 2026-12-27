@@ -59,7 +59,9 @@ UEFI (OVMF / real firmware) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/m
       Doppelklick (oder Enter) zum Betreten von Ordnern, Pfeiltasten-Navigation, Backspace
       für übergeordneten Ordner sowie `Ctrl+C`/`Ctrl+X`/`Ctrl+V`/`Ctrl+R`-Kürzel. Jede
       Änderung wird sofort in RSFS geschrieben und mit der Shell geteilt (Ordner werden per
-      `Cut`/`Paste` verschoben; nur leere Ordner können gelöscht werden).
+      `Cut`/`Paste` verschoben; nur leere Ordner können gelöscht werden). Ziehen Sie eine
+      Datei oder einen Ordner auf einen anderen Ordner, um ihn zu verschieben; Dateien lassen
+      sich kopieren und einfügen.
     - `Paint`: Zeichnen per Mausziehen auf einer 760x420-Leinwand. 12-Farben-Palette,
       S/M/L-Pinsel, `Clear canvas` und `Save BMP...` (der Speichern-Dialog zeigt den
       aktuellen Ordner und unterstützt Betreten/Aufsteigen in Ordner, Sprung zur Wurzel,

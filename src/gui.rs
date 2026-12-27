@@ -949,8 +949,16 @@ impl Gui {
         }
     }
 
-    fn on_release(&mut self) {
+    fn on_release(&mut self, x: i32, y: i32) {
         self.dragging = false;
+        if self.win_visible && self.active_app == AppKind::Files {
+            if let Some((lx, ly)) = self.app_local(x, y) {
+                if apps::files_release(&mut self.files, lx, ly) {
+                    apps::files_render(&self.files);
+                    self.present_full();
+                }
+            }
+        }
         apps::paint_release(&mut self.paint);
     }
 
@@ -1197,6 +1205,11 @@ pub fn run(shell: &mut Shell) -> ! {
         if gui.dragging && moved {
             gui.drag_to(cx, cy);
         }
+        if left && moved && gui.win_visible && gui.active_app == AppKind::Files {
+            if let Some((lx, ly)) = gui.app_local(cx, cy) {
+                apps::files_drag(&mut gui.files, lx, ly);
+            }
+        }
         // Continuous brush stroke while dragging inside the Paint canvas.
         if left
             && moved
@@ -1213,7 +1226,7 @@ pub fn run(shell: &mut Shell) -> ! {
             }
         }
         if !left && prev_left {
-            gui.on_release();
+            gui.on_release(cx, cy);
         }
         if !gui.dragging && moved {
             gui.set_hover(cx, cy);
