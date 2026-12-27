@@ -102,6 +102,8 @@ pub fn initialize(root_password: &str, username: &str, user_password: &str) -> R
     let user = Account { name: username.to_string(), uid: 1000, gid: 1000, salt: user_salt, password_hash: digest(username, user_password, user_salt) };
     crate::rsfs::mkdir_all(&format!("/home/{}", username)).map_err(|_| "cannot create initial home directory")?;
     let _ = crate::rsfs::set_metadata(&format!("/home/{}", username), Some(0o700), Some(1000), Some(1000));
+    let _ = crate::config::ensure_for("root", 0, 0);
+    let _ = crate::config::ensure_for(username, 1000, 1000);
     write_accounts(&[root, user])
 }
 
@@ -137,6 +139,7 @@ pub fn add(name: &str, uid: Option<u32>, gid: Option<u32>, create_home: bool) ->
         crate::rsfs::mkdir_all(&home).map_err(|_| "account created, but home directory creation failed")?;
         let _ = crate::rsfs::set_metadata(&home, Some(0o700), Some(id), Some(group));
     }
+    let _ = crate::config::ensure_for(name, id, group);
     Ok(account)
 }
 

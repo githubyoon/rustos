@@ -1860,6 +1860,7 @@ fn cmd_su(rest: &str) {
         }
     }
     crate::users::set_current(&account);
+    crate::config::request_reload();
     let home = format!("/home/{}", account.name);
     if crate::rsfs::cd(&home).is_err() && crate::rsfs::cd("/").is_err() {
         kprintln!("su: account switched, but cannot select a working directory");

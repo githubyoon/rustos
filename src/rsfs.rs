@@ -1385,10 +1385,22 @@ fn mkdir_child_locked(
     name_arr: [u8; 32],
     name_len: usize,
 ) -> Result<u32, FsError> {
+    mkdir_child_locked_impl(st, parent, name_arr, name_len, false)
+}
+
+fn mkdir_child_locked_impl(
+    st: &mut FsState,
+    parent: u32,
+    name_arr: [u8; 32],
+    name_len: usize,
+    kernel: bool,
+) -> Result<u32, FsError> {
     if !dir_is_live_locked(st, parent) {
         return Err(FsError::NotDirectory);
     }
-    require_parent_write_locked(st, parent)?;
+    if !kernel {
+        require_parent_write_locked(st, parent)?;
+    }
     if find_child_locked(st, parent, &name_arr[..name_len])?.is_some() {
         return Err(FsError::AlreadyExists);
     }
@@ -1409,8 +1421,8 @@ fn mkdir_child_locked(
         minute,
         second,
         mode: 0o755,
-        uid: crate::users::current_uid(),
-        gid: crate::users::current_gid(),
+        uid: if kernel { 0 } else { crate::users::current_uid() },
+        gid: if kernel { 0 } else { crate::users::current_gid() },
     };
     write_entry_locked(st, idx, Some(&info))?;
     let _ = ata::flush_cache();
@@ -1440,6 +1452,15 @@ pub fn mkdir_in(parent: u32, name: &str) -> Result<u32, FsError> {
 
 /// Create all missing directories along `path` (`mkdir -p`).
 pub fn mkdir_all(path: &str) -> Result<u32, FsError> {
+    mkdir_all_impl(path, false)
+}
+
+/// Create kernel-managed directories without applying caller permission checks.
+pub fn mkdir_all_kernel(path: &str) -> Result<u32, FsError> {
+    mkdir_all_impl(path, true)
+}
+
+fn mkdir_all_impl(path: &str, kernel: bool) -> Result<u32, FsError> {
     check_path_len(path)?;
     let mut st = FS.lock();
     if !st.mounted {
@@ -1450,7 +1471,9 @@ pub fn mkdir_all(path: &str) -> Result<u32, FsError> {
     let mut pos = 0usize;
     let mut saw_component = false;
     while let Some(comp) = next_component(path, &mut pos) {
-        require_dir_access_locked(&st, cur, 0o1)?;
+        if !kernel {
+            require_dir_access_locked(&st, cur, 0o1)?;
+        }
         saw_component = true;
         if comp == "." {
             continue;
@@ -1467,7 +1490,7 @@ pub fn mkdir_all(path: &str) -> Result<u32, FsError> {
                 }
                 cur = idx as u32 + 1;
             }
-            None => cur = mkdir_child_locked(&mut st, cur, name_arr, name_len)?,
+            None => cur = mkdir_child_locked_impl(&mut st, cur, name_arr, name_len, kernel)?,
         }
     }
     if !saw_component {
@@ -1680,6 +1703,21 @@ pub fn rename(old: &str, new: &str) -> Result<(), FsError> {
 /// `None` leaves that field unchanged.  RSFS stores these in previously
 /// reserved directory-entry bytes, so v1 filesystems stay compatible.
 pub fn set_metadata(path: &str, mode: Option<u16>, uid: Option<u32>, gid: Option<u32>) -> Result<(), FsError> {
+    set_metadata_impl(path, mode, uid, gid, false)
+}
+
+/// Update ownership/permission metadata for kernel-managed files/directories.
+pub fn set_metadata_kernel(path: &str, mode: Option<u16>, uid: Option<u32>, gid: Option<u32>) -> Result<(), FsError> {
+    set_metadata_impl(path, mode, uid, gid, true)
+}
+
+fn set_metadata_impl(
+    path: &str,
+    mode: Option<u16>,
+    uid: Option<u32>,
+    gid: Option<u32>,
+    kernel: bool,
+) -> Result<(), FsError> {
     let mut st = FS.lock();
     if !st.mounted {
         return Err(FsError::NotMounted);
@@ -1687,7 +1725,7 @@ pub fn set_metadata(path: &str, mode: Option<u16>, uid: Option<u32>, gid: Option
     let (idx_opt, mut info) = resolve_existing_locked(&st, path)?;
     if let Some(idx) = idx_opt {
         let actor = crate::users::current_uid();
-        if actor != 0 && (actor != info.uid || uid.is_some() || gid.is_some()) {
+        if !kernel && actor != 0 && (actor != info.uid || uid.is_some() || gid.is_some()) {
             return Err(FsError::PermissionDenied);
         }
         if let Some(m) = mode { info.mode = m & 0o7777; }

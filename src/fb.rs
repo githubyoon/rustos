@@ -910,42 +910,53 @@ pub fn terminal_selection_end() {
     }
 }
 
-/// Copy the selected terminal cells into the OS's internal clipboard.
+/// Copy the selected terminal cells into the OS's internal clipboard and
+/// persist them under `/config/<username>/clipboard`.
 pub fn terminal_copy_selection() -> bool {
-    let guard = CONSOLE.lock();
-    let Some(console) = guard.as_ref() else {
-        return false;
-    };
-    let Some(selection) = console.selection else {
-        return false;
-    };
-    let (start, end) = selection.bounds();
-    let mut copied = Vec::new();
-    for row in start.0..=end.0 {
-        if row >= console.rows {
-            break;
-        }
-        let line = console.line_for_view(row);
-        let from = if row == start.0 { start.1 } else { 0 };
-        let to = if row == end.0 {
-            end.1.saturating_add(1).min(console.cols)
-        } else {
-            console.cols
+    let copied = {
+        let guard = CONSOLE.lock();
+        let Some(console) = guard.as_ref() else {
+            return false;
         };
-        let mut trimmed_to = to;
-        while trimmed_to > from && line[trimmed_to - 1] == b' ' {
-            trimmed_to -= 1;
+        let Some(selection) = console.selection else {
+            return false;
+        };
+        let (start, end) = selection.bounds();
+        let mut copied = Vec::new();
+        for row in start.0..=end.0 {
+            if row >= console.rows {
+                break;
+            }
+            let line = console.line_for_view(row);
+            let from = if row == start.0 { start.1 } else { 0 };
+            let to = if row == end.0 {
+                end.1.saturating_add(1).min(console.cols)
+            } else {
+                console.cols
+            };
+            let mut trimmed_to = to;
+            while trimmed_to > from && line[trimmed_to - 1] == b' ' {
+                trimmed_to -= 1;
+            }
+            copied.extend_from_slice(&line[from..trimmed_to]);
+            if row < end.0 {
+                copied.push(b'\n');
+            }
+            if copied.len() >= MAX_COLS * MAX_ROWS {
+                break;
+            }
         }
-        copied.extend_from_slice(&line[from..trimmed_to]);
-        if row < end.0 {
-            copied.push(b'\n');
-        }
-        if copied.len() >= MAX_COLS * MAX_ROWS {
-            break;
-        }
-    }
+        copied
+    };
+    crate::config::save_clipboard(&copied);
     *TERMINAL_CLIPBOARD.lock() = copied;
     true
+}
+
+/// Load the active user's saved clipboard from `/config/<username>/clipboard`.
+pub fn load_clipboard() {
+    let data = crate::config::load_clipboard().unwrap_or_default();
+    *TERMINAL_CLIPBOARD.lock() = data;
 }
 
 /// Return a copy of the internal terminal clipboard for shell input.

@@ -135,15 +135,15 @@ impl History {
         }
     }
 
-    fn push(&mut self, line: &[u8]) {
+    fn push(&mut self, line: &[u8]) -> bool {
         if line.is_empty() {
-            return;
+            return false;
         }
         // Skip consecutive duplicates.
         if self.count > 0 {
             let last = self.count - 1;
             if &self.entries[last][..self.lens[last]] == line {
-                return;
+                return false;
             }
         }
         if self.count == HISTORY_MAX {
@@ -157,10 +157,34 @@ impl History {
         self.entries[self.count][..n].copy_from_slice(&line[..n]);
         self.lens[self.count] = n;
         self.count += 1;
+        true
     }
 
     fn get(&self, i: usize) -> &[u8] {
         &self.entries[i][..self.lens[i]]
+    }
+
+    fn clear(&mut self) {
+        self.count = 0;
+    }
+
+    fn serialize(&self) -> alloc::vec::Vec<u8> {
+        let mut out = alloc::vec::Vec::new();
+        for i in 0..self.count {
+            out.extend_from_slice(self.get(i));
+            out.push(b'\n');
+        }
+        out
+    }
+
+    fn load_bytes(&mut self, data: &[u8]) {
+        self.clear();
+        for line in data.split(|&b| b == b'\n') {
+            let line = line.strip_suffix(b"\r").unwrap_or(line);
+            if !line.is_empty() {
+                let _ = self.push(line);
+            }
+        }
     }
 }
 
@@ -199,6 +223,26 @@ impl Shell {
         self.hist_pos = self.history.count;
     }
 
+    fn load_history(&mut self) {
+        if let Some(bytes) = crate::config::load_history() {
+            self.history.load_bytes(&bytes);
+        } else {
+            self.history.clear();
+        }
+        self.hist_pos = self.history.count;
+    }
+
+    fn save_history(&self) {
+        crate::config::save_history(&self.history.serialize());
+    }
+
+    fn reload_user_config(&mut self) {
+        crate::config::ensure_current();
+        self.load_history();
+        crate::fb::load_clipboard();
+        crate::config::apply_saved_res();
+    }
+
     /// Feed one byte from the PS/2 keyboard or serial console.
     pub fn feed(&mut self, mut c: u8) {
         crate::fb::scroll_to_bottom();
@@ -233,9 +277,14 @@ impl Shell {
                 self.reset_line();
                 if let Ok(s) = core::str::from_utf8(&line[..n]) {
                     if !s.trim().is_empty() && !pending_save() {
-                        self.history.push(s.as_bytes());
+                        if self.history.push(s.as_bytes()) {
+                            self.save_history();
+                        }
                     }
                     execute(s, &self.history);
+                    if crate::config::take_reload_request() {
+                        self.reload_user_config();
+                    }
                 }
                 if !pending_save() {
                     self.print_prompt();
@@ -297,9 +346,14 @@ impl Shell {
         self.reset_line();
         kprint!("{}\n", line);
         if !line.trim().is_empty() && !pending_save() {
-            self.history.push(line.as_bytes());
+            if self.history.push(line.as_bytes()) {
+                self.save_history();
+            }
         }
         execute(line, &self.history);
+        if crate::config::take_reload_request() {
+            self.reload_user_config();
+        }
         if !pending_save() {
             self.print_prompt();
         }
@@ -308,6 +362,7 @@ impl Shell {
 
 pub fn run() -> ! {
     let mut shell = Shell::new();
+    shell.reload_user_config();
     shell.print_prompt();
     crate::gui::run(&mut shell)
 }

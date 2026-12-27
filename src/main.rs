@@ -25,6 +25,7 @@ mod allocator;
 mod apps;
 mod ata;
 mod canvas;
+mod config;
 mod cpu;
 mod coreutils;
 mod display;

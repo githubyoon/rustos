@@ -1275,6 +1275,7 @@ pub fn run(shell: &mut Shell) -> ! {
                 Ok(mode) => {
                     let old_is_rgb = fb::is_rgb();
                     if fb::resize_mode(&mode) {
+                        crate::config::save_res(mode.width, mode.height);
                         apps::reformat_paint(old_is_rgb, mode.is_rgb);
                         gui.relayout(mode.width, mode.height);
                         gui.prepare_app();
