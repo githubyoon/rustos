@@ -61,6 +61,76 @@ fn write_bytes(key: &str, data: &[u8]) -> bool {
     true
 }
 
+/// Parse a scale specification into per-mille (`None` = `auto`).
+/// Accepts `auto`, `reset`, percentages (`150%`, `50..400`), or multipliers
+/// (`1.5`, `2`, `0.75`, `0.5..4.0`).
+pub fn parse_scale(s: &str) -> Result<Option<i32>, &'static str> {
+    let s = s.trim();
+    if s.eq_ignore_ascii_case("auto") || s.eq_ignore_ascii_case("reset") {
+        return Ok(None);
+    }
+    let milli = if let Some(pct) = s.strip_suffix('%') {
+        let p = pct.trim().parse::<i32>().map_err(|_| "invalid scale percentage")?;
+        p.saturating_mul(10)
+    } else if let Some((whole, frac)) = s.split_once('.') {
+        let w = whole.trim().parse::<i32>().map_err(|_| "invalid scale number")?;
+        let f = frac.trim();
+        if f.is_empty() || f.len() > 3 || !f.bytes().all(|b| b.is_ascii_digit()) {
+            return Err("invalid scale decimal (up to 3 digits)");
+        }
+        let mut mul = 100i32;
+        let mut frac_milli = 0i32;
+        for b in f.bytes() {
+            frac_milli += (b - b'0') as i32 * mul;
+            mul /= 10;
+        }
+        w.saturating_mul(1000).saturating_add(frac_milli)
+    } else {
+        let n = s.parse::<i32>().map_err(|_| "invalid scale value")?;
+        if n <= 10 {
+            n.saturating_mul(1000)
+        } else {
+            n.saturating_mul(10)
+        }
+    };
+    if !(500..=4000).contains(&milli) {
+        return Err("scale must be between 50% (0.5) and 400% (4.0)");
+    }
+    Ok(Some(milli))
+}
+
+/// Load saved UI scale override from `/config/<username>/scale`.
+pub fn load_scale() -> Option<i32> {
+    let bytes = read_bytes("scale")?;
+    let text = core::str::from_utf8(&bytes).ok()?;
+    parse_scale(text).ok().flatten()
+}
+
+/// Save UI scale setting (`None` = auto) to `/config/<username>/scale`.
+pub fn save_scale(scale_milli: Option<i32>) {
+    let text = match scale_milli {
+        None => String::from("auto\n"),
+        Some(m) => {
+            if m % 10 == 0 {
+                format!("{}%\n", m / 10)
+            } else {
+                format!("{}.{:03}\n", m / 1000, m % 1000)
+            }
+        }
+    };
+    let _ = write_bytes("scale", text.as_bytes());
+}
+
+/// Apply the active user's saved scale override and request a GUI relayout if
+/// the effective scale changed.
+pub fn apply_saved_scale() {
+    let desired = load_scale();
+    if desired != crate::fb::scale_override() {
+        crate::fb::set_scale_override(desired);
+        crate::fb::request_relayout();
+    }
+}
+
 /// Load saved display resolution from `/config/<username>/res`.
 pub fn load_res() -> Option<(u32, u32)> {
     let bytes = read_bytes("res")?;

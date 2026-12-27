@@ -290,12 +290,12 @@ fn compute_layout(
 
     let min_margin = sp(16);
     let avail_h = (h - topbar_h - dock_h).max(1);
-    let win_w = if s > 1000 {
+    let win_w = if s != 1000 {
         (w - sp(100)).max(sp(480).min(w - min_margin)).min(w - min_margin)
     } else {
         (w - 100).min(1180).max(480).min(w - 16)
     };
-    let win_h = if s > 1000 {
+    let win_h = if s != 1000 {
         (avail_h - sp(112))
             .max(sp(220).min(avail_h - min_margin))
             .min(avail_h - min_margin)
@@ -517,9 +517,9 @@ impl Gui {
     fn app_rect(&self) -> (i32, i32, i32, i32) {
         let (vx, vy, vw, vh) = self.viewport();
         let (vw, vh) = (vw.max(1), vh.max(1));
-        let (dw, dh) = if self.scale_milli > 1000 {
-            let tw = self.sp(APP_W);
-            let th = self.sp(APP_H);
+        let (dw, dh) = if self.scale_milli != 1000 {
+            let tw = self.sp(APP_W).max(1);
+            let th = self.sp(APP_H).max(1);
             if tw <= vw && th <= vh {
                 (tw, th)
             } else if (vw as i64) * (APP_H as i64) <= (vh as i64) * (APP_W as i64) {
@@ -1271,6 +1271,7 @@ pub fn run(shell: &mut Shell) -> ! {
     loop {
         // Apply a queued runtime resolution switch between frames.
         if let Some((rw, rh)) = crate::display::take_request() {
+            let _ = fb::take_relayout_request();
             match crate::display::set_mode(rw, rh) {
                 Ok(mode) => {
                     let old_is_rgb = fb::is_rgb();
@@ -1301,6 +1302,31 @@ pub fn run(shell: &mut Shell) -> ! {
                 }
                 Err(e) => crate::kprintln!("res: {}", e),
             }
+        } else if fb::take_relayout_request() {
+            let (cw, ch) = fb::screen_size();
+            fb::rescale_current();
+            gui.relayout(cw, ch);
+            gui.prepare_app();
+            {
+                let mut f = fb::frame();
+                gui.paint(&mut f);
+                let (vx, vy, vw, vh) = gui.viewport();
+                f.console_viewport(vx, vy, vw, vh);
+            }
+            let (fs, cs) = fb::current_scales();
+            let mode = if fb::scale_override().is_some() { "manual" } else { "auto" };
+            crate::kprintln!(
+                "scale: {}% ({}, {}x{}, font {}x, cursor {}x)",
+                gui.scale_milli / 10,
+                mode,
+                cw,
+                ch,
+                fs,
+                cs
+            );
+            shell.print_prompt();
+            last_cursor = (i32::MIN, i32::MIN);
+            prev_left = mouse::BUTTONS.load(Ordering::Relaxed) & 1 != 0;
         }
 
         let ticks = TICKS.load(Ordering::Relaxed);

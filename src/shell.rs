@@ -57,7 +57,7 @@ const HISTORY_MAX: usize = 16;
 const TAB_WIDTH: usize = 4;
 
 /// Command names in alphabetical order (used for Tab completion).
-const COMMANDS: [&str; 38] = [
+const COMMANDS: [&str; 39] = [
     "append",
     "cat",
     "cd",
@@ -88,6 +88,7 @@ const COMMANDS: [&str; 38] = [
     "rm",
     "rmdir",
     "save",
+    "scale",
     "settime",
     "shutdown",
     "sleep",
@@ -240,6 +241,7 @@ impl Shell {
         crate::config::ensure_current();
         self.load_history();
         crate::fb::load_clipboard();
+        crate::config::apply_saved_scale();
         crate::config::apply_saved_res();
     }
 
@@ -595,7 +597,7 @@ fn print_builtin_help() {
     kprintln!("  cd PATH, pwd, ls [PATH], cat FILE, mkdir [-p] PATH, rm FILE, rmdir DIR");
     kprintln!("  cp SRC DST, mv SRC DST, touch FILE, stat FILE, df, fsck");
     kprintln!("  save FILE TEXT..., append FILE TEXT..., clear, echo TEXT, history");
-    kprintln!("  info, cpu, mem, memmap, disk, date, settime, time, res [WxH]");
+    kprintln!("  info, cpu, mem, memmap, disk, date, settime, time, res [WxH], scale [PCT|auto]");
     kprintln!("  uptime, ticks, sleep SECONDS, format, mkfs, reboot, shutdown, halt");
 }
 
@@ -753,6 +755,7 @@ fn print_one_command(command: &str) {
         "date" | "time" => kprintln!("date [set YYYY-MM-DD HH:MM:SS]  show or set the RTC clock"),
         "settime" => kprintln!("settime YYYY-MM-DD HH:MM:SS  set the displayed system clock"),
         "res" | "resolution" => kprintln!("res [WIDTHxHEIGHT]  show or change display resolution"),
+        "scale" => kprintln!("scale [auto | 50..400 | 0.5..4.0]  show or set UI scale (saved in /config/<user>/scale)"),
         "save" => kprintln!("save FILE TEXT...  create a file; asks before replacing an existing file"),
         "append" => kprintln!("append FILE TEXT...  append text to an RSFS file"),
         "format" | "mkfs" => kprintln!("{}  format RSFS and erase its contents", command),
@@ -1332,6 +1335,40 @@ fn execute_single(line: &str, history: &History) {
                 }
             } else {
                 kprintln!("usage: res [WxH]  e.g. res 1920x1080, res 1360x768 (run 'res' for modes)");
+            }
+        }
+        "scale" => {
+            if rest.is_empty() {
+                let (w, h) = crate::fb::screen_size();
+                let s = crate::fb::ui_scale_milli(w, h);
+                let (fs, cs) = crate::fb::current_scales();
+                let mode = if crate::fb::scale_override().is_some() { "manual" } else { "auto" };
+                kprintln!(
+                    "current scale: {}% ({}, {}x{}, font {}x, cursor {}x)",
+                    s / 10,
+                    mode,
+                    w,
+                    h,
+                    fs,
+                    cs
+                );
+                kprintln!("usage: scale [auto | 50..400 | 0.5..4.0]  (e.g. scale 150, scale 1.5, scale 200%, scale auto)");
+            } else {
+                match crate::config::parse_scale(rest) {
+                    Ok(desired) => {
+                        crate::fb::set_scale_override(desired);
+                        crate::config::save_scale(desired);
+                        crate::fb::request_relayout();
+                        match desired {
+                            None => kprintln!("scale: switching to auto..."),
+                            Some(m) => kprintln!("scale: switching to {}%...", m / 10),
+                        }
+                    }
+                    Err(e) => {
+                        kprintln!("scale: {}", e);
+                        kprintln!("usage: scale [auto | 50..400 | 0.5..4.0]");
+                    }
+                }
             }
         }
         "ls" => {

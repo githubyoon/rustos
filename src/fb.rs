@@ -31,13 +31,49 @@ const MAX_FONT_SCALE: usize = 12;
 const MAX_CURSOR_SCALE: usize = 6;
 /// Sum of label character counts across all 10 dock buttons in `gui.rs`.
 const DOCK_LABEL_CHARS: usize = 58;
+/// Manual UI scale override in per-mille (0 = automatic based on resolution).
+static SCALE_OVERRIDE: AtomicI32 = AtomicI32::new(0);
+static RELAYOUT_PENDING: AtomicBool = AtomicBool::new(false);
 
-/// Uniform UI scale factor in per-mille (1000 = 1.0x at 1280x800).
+/// Automatic uniform UI scale factor in per-mille (1000 = 1.0x at 1280x800).
 /// Resolutions smaller than 1280x800 keep 1000 so compact layouts remain intact.
-pub fn ui_scale_milli(width: usize, height: usize) -> i32 {
+pub fn auto_scale_milli(width: usize, height: usize) -> i32 {
     let sx = (width as i64 * 1000) / BASE_W as i64;
     let sy = (height as i64 * 1000) / BASE_H as i64;
     sx.min(sy).max(1000) as i32
+}
+
+/// Active uniform UI scale factor in per-mille (manual override if set,
+/// otherwise automatic based on resolution).
+pub fn ui_scale_milli(width: usize, height: usize) -> i32 {
+    let ov = SCALE_OVERRIDE.load(Ordering::Acquire);
+    if ov != 0 {
+        ov
+    } else {
+        auto_scale_milli(width, height)
+    }
+}
+
+/// Set or clear (`None` = auto) the manual UI scale override (500..=4000).
+pub fn set_scale_override(scale_milli: Option<i32>) {
+    let v = scale_milli.map(|s| s.clamp(500, 4000)).unwrap_or(0);
+    SCALE_OVERRIDE.store(v, Ordering::Release);
+}
+
+/// Return the manual UI scale override in per-mille, or `None` for auto.
+pub fn scale_override() -> Option<i32> {
+    let v = SCALE_OVERRIDE.load(Ordering::Acquire);
+    if v != 0 { Some(v) } else { None }
+}
+
+/// Request the GUI event loop to recompute layout and repaint at the current
+/// resolution (used after changing the UI scale).
+pub fn request_relayout() {
+    RELAYOUT_PENDING.store(true, Ordering::Release);
+}
+
+pub fn take_relayout_request() -> bool {
+    RELAYOUT_PENDING.swap(false, Ordering::AcqRel)
 }
 
 /// Scale a pixel measurement (designed at 1280x800) by `scale_milli`.
@@ -47,13 +83,15 @@ pub fn scale_px(px: i32, scale_milli: i32) -> i32 {
 }
 
 fn font_scale_for(width: usize, height: usize) -> usize {
-    if width < 1024 || height < 600 {
+    let ov = SCALE_OVERRIDE.load(Ordering::Acquire);
+    if ov == 0 && (width < 1024 || height < 600) {
         return 1;
     }
-    let ui = ui_scale_milli(width, height);
-    let mut s = ((2 * ui + 500) / 1000).clamp(2, MAX_FONT_SCALE as i32) as usize;
+    let ui = if ov != 0 { ov } else { auto_scale_milli(width, height) };
+    let min_scale = if ov != 0 { 1 } else { 2 };
+    let mut s = ((2 * ui + 500) / 1000).clamp(min_scale, MAX_FONT_SCALE as i32) as usize;
     // Ensure the 10-button dock always fits with minimum padding and gaps.
-    while s > 2 && DOCK_LABEL_CHARS * 8 * s + 178 > width.saturating_sub(16) {
+    while s > 1 && DOCK_LABEL_CHARS * 8 * s + 178 > width.saturating_sub(16) {
         s -= 1;
     }
     s
@@ -61,6 +99,16 @@ fn font_scale_for(width: usize, height: usize) -> usize {
 
 fn cursor_scale_for(font_scale: usize) -> usize {
     ((font_scale + 1) / 2).clamp(1, MAX_CURSOR_SCALE)
+}
+
+/// Current font and cursor integer scales for diagnostics (`scale` command).
+pub fn current_scales() -> (usize, usize) {
+    if let Some(c) = CONSOLE.try_lock().as_ref().and_then(|g| g.as_ref()) {
+        return (c.scale, c.cursor_scale);
+    }
+    let (w, h) = screen_size();
+    let f = font_scale_for(w, h);
+    (f, cursor_scale_for(f))
 }
 
 #[derive(Clone, Copy)]
@@ -1183,6 +1231,45 @@ pub fn resize_mode(mode: &crate::display::DisplayMode) -> bool {
     CURSOR_X.store(cx as i32, Ordering::Relaxed);
     CURSOR_Y.store(cy as i32, Ordering::Relaxed);
     true
+}
+
+/// Recompute font and cursor scales for the active framebuffer without
+/// changing the display mode (called after a `scale` command).
+pub fn rescale_current() {
+    let mut guard = CONSOLE.lock();
+    let Some(c) = guard.as_mut() else {
+        return;
+    };
+    let scale = font_scale_for(c.width, c.height);
+    let cursor_scale = cursor_scale_for(scale);
+    let cursor_w = CURSOR_W * cursor_scale;
+    let cursor_h = CURSOR_H * cursor_scale;
+    c.scale = scale;
+    c.cols = (c.width / (8 * scale)).max(1).min(MAX_COLS);
+    c.rows = (c.height / (8 * scale)).max(1).min(MAX_ROWS);
+    c.col = 0;
+    c.row = 0;
+    c.view_x = 0;
+    c.view_y = 0;
+    c.view_w = c.width;
+    c.view_h = c.height;
+    for r in 0..MAX_ROWS {
+        for col in 0..MAX_COLS {
+            c.cells[r][col] = b' ';
+        }
+    }
+    c.history_head = 0;
+    c.history_len = 0;
+    c.scroll_offset = 0;
+    c.selection = None;
+    c.text_visible = false;
+    c.cursor_scale = cursor_scale;
+    c.cursor_bg.resize(cursor_w * cursor_h, 0);
+    c.cursor_drawn = false;
+    c.cursor_x = c.cursor_x.min(c.width.saturating_sub(cursor_w));
+    c.cursor_y = c.cursor_y.min(c.height.saturating_sub(cursor_h));
+    CURSOR_X.store(c.cursor_x as i32, Ordering::Relaxed);
+    CURSOR_Y.store(c.cursor_y as i32, Ordering::Relaxed);
 }
 
 /// Width/height of one character cell (pixels).
