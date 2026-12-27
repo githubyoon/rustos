@@ -447,11 +447,12 @@ pub fn cmd_wc(rest: &str) -> () {
     if !c_lines && !c_words && !c_chars && !c_bytes && !c_max {
         c_lines = true; c_words = true; c_bytes = true;
     }
-    if files.is_empty() { files.push("-".to_string()); }
+    let implicit_stdin = files.is_empty();
+    if implicit_stdin { files.push("-".to_string()); }
     let mut rows: Vec<WcStat> = Vec::new();
     for f in &files {
         match read_file("wc", f) {
-            Some(d) => rows.push(count_wc(&d, f.clone())),
+            Some(d) => rows.push(count_wc(&d, if implicit_stdin { String::new() } else { f.clone() })),
             None => {}
         }
     }
@@ -487,7 +488,7 @@ pub fn cmd_wc(rest: &str) -> () {
                 kprint!(" {:>width$}", vals[idx], width = widths[idx]);
             }
         }
-        kprintln!(" {}", r.name);
+        if r.name.is_empty() { kprintln!(); } else { kprintln!(" {}", r.name); }
     };
     for r in &rows { print_row(r); }
     if let Some(t) = &total { print_row(t); }
@@ -1061,16 +1062,37 @@ pub fn cmd_nl(rest: &str) -> () {
             files.extend_from_slice(&args[i + 1..]);
             break;
         }
-        if a == "-b" || a == "--body-numbering" || a == "-w" || a == "--number-width" || a == "-s" || a == "--number-separator" || a == "-v" || a == "--starting-line-number" || a == "-i" || a == "--line-increment" || a == "-n" || a == "--number-format" || a == "-h" || a == "--header-numbering" || a == "-f" || a == "--footer-numbering" || a == "-d" || a == "--section-delimiter" {
+        let short_arg = if a.len() >= 2 && a.starts_with('-') && !a.starts_with("--") {
+            let c = a.as_bytes()[1];
+            if matches!(c, b'b' | b'w' | b's' | b'v' | b'i' | b'n' | b'h' | b'f' | b'd') {
+                if a.len() > 2 {
+                    Some((c, a[2..].to_string()))
+                } else {
+                    i += 1;
+                    if i >= args.len() { usage("nl", "option requires an argument"); return; }
+                    Some((c, args[i].clone()))
+                }
+            } else { None }
+        } else { None };
+        if let Some((oc, v)) = short_arg {
+            match oc {
+                b'b' => body_style = v.as_bytes().first().copied().unwrap_or(b't'),
+                b'w' => width = v.parse().unwrap_or(6),
+                b's' => sep = v,
+                b'v' => start = v.parse().unwrap_or(1),
+                b'i' => inc = v.parse().unwrap_or(1),
+                _ => {}
+            }
+        } else if a == "--number-format" || a == "--header-numbering" || a == "--footer-numbering" || a == "--section-delimiter" || a == "--body-numbering" || a == "--number-width" || a == "--number-separator" || a == "--starting-line-number" || a == "--line-increment" {
             i += 1;
             if i >= args.len() { usage("nl", "option requires an argument"); return; }
             let v = &args[i];
             match a.as_str() {
-                "-b" | "--body-numbering" => body_style = v.as_bytes().first().copied().unwrap_or(b't'),
-                "-w" | "--number-width" => width = v.parse().unwrap_or(6),
-                "-s" | "--number-separator" => sep = v.clone(),
-                "-v" | "--starting-line-number" => start = v.parse().unwrap_or(1),
-                "-i" | "--line-increment" => inc = v.parse().unwrap_or(1),
+                "--body-numbering" => body_style = v.as_bytes().first().copied().unwrap_or(b't'),
+                "--number-width" => width = v.parse().unwrap_or(6),
+                "--number-separator" => sep = v.clone(),
+                "--starting-line-number" => start = v.parse().unwrap_or(1),
+                "--line-increment" => inc = v.parse().unwrap_or(1),
                 _ => {}
             }
         } else if let Some(v) = a.strip_prefix("--body-numbering=") {
@@ -1438,6 +1460,13 @@ fn grep_regex_at(line: &[u8], pattern: &[u8], mut li: usize, pi: usize, whole: b
     } else {
         None
     }
+}
+
+/// Length of the longest prefix of `line` matching basic regex `pattern`
+/// anchored at the start (used by `expr STRING : REGEX`).
+pub fn regex_prefix_len(line: &[u8], pattern: &[u8]) -> Option<usize> {
+    if pattern.is_empty() { return Some(0); }
+    grep_regex_at(line, pattern, 0, 0, false)
 }
 
 fn grep_match(line: &[u8], pattern: &[u8], fixed: bool, whole: bool, word: bool) -> bool {

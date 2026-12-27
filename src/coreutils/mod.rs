@@ -758,6 +758,13 @@ pub fn cmd_date(rest: &str) -> () {
             }
         } else if let Some(t) = parse_time_spec(&ds) {
             t
+        } else if let Some((year, month, day)) = parse_ymd(&ds) {
+            let t = crate::rtc::DateTime { year, month, day, hour: 0, minute: 0, second: 0 };
+            if !crate::rtc::valid(&t) {
+                usage("date", &format!("invalid date '{}'", ds));
+                return;
+            }
+            t
         } else {
             usage("date", &format!("invalid date '{}'", ds));
             return;
@@ -1356,6 +1363,8 @@ fn cmd_seq(rest: &str) -> () {
                 return;
             }
             sep = args[i].clone();
+        } else if a.starts_with("-s") && a.len() > 2 {
+            sep = a[2..].to_string();
         } else if let Some(v) = a.strip_prefix("--separator=") {
             sep = v.to_string();
         } else if a == "-w" || a == "--equal-width" {
@@ -1524,6 +1533,53 @@ fn cmd_expr(rest: &str) -> () {
     let toks = ex_tokens(rest);
     if toks.is_empty() {
         usage("expr", "missing operand");
+        return;
+    }
+    // String operations that the integer parser does not handle.
+    if toks.len() == 1 {
+        if let Ok(v) = toks[0].parse::<i64>() {
+            kprintln!("{}", v);
+        } else {
+            kprintln!("{}", toks[0]);
+        }
+        return;
+    }
+    if toks.len() == 2 && toks[0] == "length" {
+        kprintln!("{}", toks[1].chars().count());
+        return;
+    }
+    if toks.len() == 3 && toks[0] == "index" {
+        let n = toks[1].chars().count();
+        let pos = toks[1].chars().position(|c| toks[2].contains(c));
+        kprintln!("{}", pos.map(|i| i + 1).unwrap_or(0));
+        let _ = n;
+        return;
+    }
+    if toks.len() == 3 && toks[1] == ":" {
+        let pat = toks[2].strip_prefix('^').unwrap_or(&toks[2]);
+        let len = text::regex_prefix_len(toks[0].as_bytes(), pat.as_bytes()).unwrap_or(0);
+        kprintln!("{}", len);
+        return;
+    }
+    if toks.len() == 3 && matches!(toks[1].as_str(), "=" | "==" | "!=" | "<" | "<=" | ">" | ">=") {
+        let numeric = toks[0].parse::<i64>().ok().zip(toks[2].parse::<i64>().ok());
+        if let Some((a, b)) = numeric {
+            let r = match toks[1].as_str() {
+                "=" | "==" => a == b, "!=" => a != b,
+                "<" => a < b, "<=" => a <= b, ">" => a > b, ">=" => a >= b,
+                _ => false,
+            };
+            kprintln!("{}", r as i32);
+            return;
+        }
+        let a = &toks[0];
+        let b = &toks[2];
+        let r = match toks[1].as_str() {
+            "=" | "==" => a == b, "!=" => a != b,
+            "<" => a < b, "<=" => a <= b, ">" => a > b, ">=" => a >= b,
+            _ => false,
+        };
+        kprintln!("{}", r as i32);
         return;
     }
     let mut p = ExprParser { toks: &toks, pos: 0, err: false };

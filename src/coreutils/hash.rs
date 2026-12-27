@@ -291,7 +291,7 @@ fn hashsum(cmd: &str, alg: HashAlg, rest: &str) {
         }
         i += 1;
     }
-    if files.is_empty() { return; }
+    if files.is_empty() { files.push("-".to_string()); }
     if check {
         for cf in &files {
             let Some(cdata) = read_file(cmd, cf) else { continue; };
@@ -340,10 +340,15 @@ pub fn cmd_cksum(rest: &str) -> () {
         }
         files.push(a.clone());
     }
-    if files.is_empty() { return; }
+    let implicit_stdin = files.is_empty();
+    if implicit_stdin { files.push("-".to_string()); }
     for f in &files {
         let Some(data) = read_file("cksum", f) else { continue; };
-        kprintln!("{} {} {}", cksum(&data), data.len(), f);
+        if implicit_stdin {
+            kprintln!("{} {}", cksum(&data), data.len());
+        } else {
+            kprintln!("{} {} {}", cksum(&data), data.len(), f);
+        }
     }
 }
 
@@ -359,17 +364,13 @@ fn encode_bits(data: &[u8], alphabet: &[u8], bits_per_char: u32, wrap: usize) ->
     let mut col = 0usize;
     let chars_per_group = if bits_per_char == 6 { 4 } else { 8 };
     let mut in_group = 0usize;
-    let put = |out: &mut Vec<u8>, c: u8, col: &mut usize, in_group: &mut usize| {
+    let put = |out: &mut Vec<u8>, c: u8, col: &mut usize| {
         if wrap > 0 && *col == wrap {
             out.push(b'\n');
             *col = 0;
         }
         out.push(c);
         *col += 1;
-        if c != b'=' {
-            *in_group += 1;
-            if *in_group == chars_per_group { *in_group = 0; }
-        }
     };
     for &b in data {
         acc = (acc << 8) | b as u32;
@@ -377,16 +378,22 @@ fn encode_bits(data: &[u8], alphabet: &[u8], bits_per_char: u32, wrap: usize) ->
         while nbits >= bits_per_char {
             nbits -= bits_per_char;
             let idx = ((acc >> nbits) & mask) as usize;
-            put(&mut out, alphabet[idx], &mut col, &mut in_group);
+            put(&mut out, alphabet[idx], &mut col);
+            in_group += 1;
+            if in_group == chars_per_group { in_group = 0; }
         }
     }
     if nbits > 0 {
         let idx = ((acc << (bits_per_char - nbits)) & mask) as usize;
-        put(&mut out, alphabet[idx], &mut col, &mut in_group);
+        put(&mut out, alphabet[idx], &mut col);
+        in_group += 1;
+        if in_group == chars_per_group { in_group = 0; }
     }
     // Pad to a complete quantum.
     while in_group != 0 {
-        put(&mut out, b'=', &mut col, &mut in_group);
+        put(&mut out, b'=', &mut col);
+        in_group += 1;
+        if in_group == chars_per_group { in_group = 0; }
     }
     if wrap > 0 && !out.is_empty() {
         if *out.last().unwrap() != b'\n' { out.push(b'\n'); }
@@ -476,6 +483,7 @@ fn base_cmd(cmd: &str, alphabet: &[u8], bits_per_char: u32, rest: &str) {
         usage(cmd, "extra operand");
         return;
     }
+    if files.is_empty() { files.push("-".to_string()); }
     let Some(f) = files.first() else { return; };
     let Some(data) = read_file(cmd, f) else { return; };
     if decode {

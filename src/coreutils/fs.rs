@@ -828,6 +828,7 @@ fn format_stat(fmt: &str, path: &str, info: &FileInfo, blocks: u32) -> String {
 pub fn cmd_stat(rest: &str) -> () {
     let args = split_args(rest);
     let mut format: Option<String> = None;
+    let mut printf_mode = false;
     let mut terse = false;
     let mut operands: Vec<String> = Vec::new();
     let mut i = 0usize;
@@ -838,13 +839,17 @@ pub fn cmd_stat(rest: &str) -> () {
             break;
         }
         if a == "-c" || a == "--format" || a == "--printf" {
+            let is_printf = a == "--printf";
             i += 1;
             if i >= args.len() { usage("stat", "option requires an argument -- 'c'"); return; }
             format = Some(args[i].clone());
+            printf_mode = is_printf;
         } else if let Some(v) = a.strip_prefix("--format=") {
             format = Some(v.to_string());
+            printf_mode = false;
         } else if let Some(v) = a.strip_prefix("--printf=") {
             format = Some(v.to_string());
+            printf_mode = true;
         } else if a == "-t" || a == "--terse" {
             terse = true;
         } else if a == "-L" || a == "--dereference" || a == "--" {
@@ -870,7 +875,8 @@ pub fn cmd_stat(rest: &str) -> () {
             }
         };
         if let Some(f) = &format {
-            kprint!("{}", format_stat(f, &path, &info, blocks));
+            let rendered = format_stat(f, &path, &info, blocks);
+            if printf_mode { kprint!("{}", rendered); } else { kprintln!("{}", rendered); }
         } else if terse {
             kprintln!("{} {} {} {:x} {} {} {} {} {} {} {}", path, info.size, blocks, stat_raw_mode(&info),
                 0, 0, 0, info.id, 0, info.size, info_time_string(&info));
