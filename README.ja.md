@@ -2,6 +2,8 @@
 
 [English](README.md) | [한국어](README.ko.md) | [日本語](README.ja.md) | [简体中文](README.zh-CN.md) | [Español](README.es.md) | [Français](README.fr.md) | [Deutsch](README.de.md)
 
+> **バイブコーディング**: RustOS はバイブコーディング (vibe coding) プロジェクトです — 自然言語で意図や要件を伝え、AI コーディングエージェントがコードの作成・テスト・反復改善を行う、会話型の AI 支援開発で作られています。
+
 RustOS は **UEFI アプリケーション (`EFI/BOOT/BOOTX64.EFI`)** としてビルドされ、
 OVMF や PC の UEFI ファームウェアから 32bpp リニアフレームバッファを引き継いだ後、
 CPU・画面・タイマー・キーボード・マウス・ディスクをカーネルが直接制御します。

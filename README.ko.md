@@ -2,6 +2,8 @@
 
 [English](README.md) | [한국어](README.ko.md) | [日本語](README.ja.md) | [简体中文](README.zh-CN.md) | [Español](README.es.md) | [Français](README.fr.md) | [Deutsch](README.de.md)
 
+> **바이브 코딩**: RustOS는 바이브 코딩(vibe coding) 프로젝트입니다 — 자연어로 의도와 요구사항을 설명하면 AI 코딩 에이전트가 코드를 작성·테스트·반복 개선하는 대화형 AI 지원 개발 방식으로 만들어집니다.
+
 **UEFI 애플리케이션(`EFI/BOOT/BOOTX64.EFI`)**으로 빌드되며, OVMF/PC UEFI 펌웨어가
 실행한 뒤 32bpp 선형 프레임버퍼를 인계하고 커널이 CPU·화면·타이머·키보드·마우스·디스크를
 직접 제어합니다. 화면 백엔드는 세 가지를 자동으로 선택합니다.

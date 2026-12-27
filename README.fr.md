@@ -2,6 +2,8 @@
 
 [English](README.md) | [한국어](README.ko.md) | [日本語](README.ja.md) | [简体中文](README.zh-CN.md) | [Español](README.es.md) | [Français](README.fr.md) | [Deutsch](README.de.md)
 
+> **Vibe coding** : RustOS est un projet de vibe coding — développé par programmation conversationnelle assistée par IA, où l'intention et les exigences sont décrites en langage naturel et un agent IA écrit, teste et itère l'implémentation.
+
 RustOS est construit comme une **application UEFI (`EFI/BOOT/BOOTX64.EFI`)**. Le
 micrologiciel UEFI d'OVMF/PC l'exécute et transmet un framebuffer linéaire 32bpp ; à partir
 de là, le noyau contrôle directement le CPU, l'affichage, les timers, le clavier, la souris

@@ -2,6 +2,8 @@
 
 [English](README.md) | [한국어](README.ko.md) | [日本語](README.ja.md) | [简体中文](README.zh-CN.md) | [Español](README.es.md) | [Français](README.fr.md) | [Deutsch](README.de.md)
 
+> **Vibe coding（氛围编程）**：RustOS 是一个 vibe coding 项目——通过对话式 AI 辅助编程开发，用自然语言描述意图和需求，由 AI 编程代理编写、测试并迭代实现。
+
 RustOS 以 **UEFI 应用程序 (`EFI/BOOT/BOOTX64.EFI`)** 的形式构建。OVMF/PC UEFI
 固件执行它并移交 32bpp 线性帧缓冲，之后内核直接控制 CPU、显示、定时器、键盘、
 鼠标和磁盘。显示后端会自动从三种方式中选择：
