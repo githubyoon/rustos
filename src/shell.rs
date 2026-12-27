@@ -359,59 +359,270 @@ fn handle_tab(buf: &mut [u8; LINE_MAX], len: &mut usize) {
         return;
     }
 
-    // Complete the command name.
-    let mut matches: alloc::vec::Vec<&str> = alloc::vec::Vec::new();
+    // Complete without allocating or sorting on each Tab press.
+    let mut first = None;
+    let mut n = 0usize;
+    let mut lcp = usize::MAX;
     for &cmd in crate::coreutils::COMMAND_NAMES {
         if cmd.starts_with(prefix) {
-            matches.push(cmd);
+            record_completion(cmd, &mut first, &mut n, &mut lcp);
         }
     }
     for &cmd in COMMANDS.iter() {
-        if cmd.starts_with(prefix) && !matches.contains(&cmd) {
-            matches.push(cmd);
+        if cmd.starts_with(prefix) && !crate::coreutils::COMMAND_NAMES.contains(&cmd) {
+            record_completion(cmd, &mut first, &mut n, &mut lcp);
         }
     }
-    matches.sort_unstable();
-    let n = matches.len();
-    if n == 0 {
+    let Some(first) = first else {
         return;
-    }
+    };
 
     if n == 1 {
         // Unique match: complete the name and append a separating space.
-        let cmd = matches[0].as_bytes();
+        let cmd = first.as_bytes();
         append_bytes(buf, len, &cmd[*len..]);
         append_bytes(buf, len, b" ");
         return;
     }
 
     // Several matches: extend to the longest common prefix.
-    let first = matches[0].as_bytes();
-    let mut lcp = first.len();
-    for &m in matches[1..n].iter() {
-        let mb = m.as_bytes();
-        let mut k = 0;
-        while k < lcp && k < mb.len() && first[k] == mb[k] {
-            k += 1;
-        }
-        lcp = k;
-    }
     if lcp > *len {
-        append_bytes(buf, len, &first[*len..lcp]);
+        append_bytes(buf, len, &first.as_bytes()[*len..lcp]);
         return;
     }
 
     // Ambiguous: list the candidates on a new line, then redraw the prompt.
     kprint!("\n");
-    for i in 0..n {
-        if i > 0 {
-            kprint!("  ");
+    let mut printed = 0usize;
+    for &cmd in crate::coreutils::COMMAND_NAMES {
+        if cmd.starts_with(prefix) {
+            print_completion_candidate(cmd, &mut printed);
         }
-        kprint!("{}", matches[i]);
+    }
+    for &cmd in COMMANDS.iter() {
+        if cmd.starts_with(prefix) && !crate::coreutils::COMMAND_NAMES.contains(&cmd) {
+            print_completion_candidate(cmd, &mut printed);
+        }
     }
     kprint!("\n");
     print_prompt_now();
     kprint!("{}", prefix);
+}
+
+fn record_completion<'a>(
+    candidate: &'a str,
+    first: &mut Option<&'a str>,
+    count: &mut usize,
+    common_len: &mut usize,
+) {
+    if let Some(existing) = *first {
+        *count += 1;
+        let a = existing.as_bytes();
+        let b = candidate.as_bytes();
+        let limit = (*common_len).min(a.len()).min(b.len());
+        let mut i = 0;
+        while i < limit && a[i] == b[i] {
+            i += 1;
+        }
+        *common_len = i;
+    } else {
+        *first = Some(candidate);
+        *count = 1;
+        *common_len = candidate.len();
+    }
+}
+
+fn print_completion_candidate(candidate: &str, printed: &mut usize) {
+    if *printed > 0 {
+        kprint!("  ");
+    }
+    kprint!("{}", candidate);
+    *printed += 1;
+}
+
+fn help_command(topic: &str) {
+    match topic.trim() {
+        "" | "all" => {
+            kprintln!("RustOS shell help");
+            kprintln!("  help [all|shell|files|text|system|users|COMMAND]");
+            kprintln!("  Type a command with no arguments for its usage where available.");
+            kprintln!("  Commands marked coreutils are built into the kernel; support follows");
+            kprintln!("  RustOS facilities, so process and device features may be unavailable.");
+            kprintln!("");
+            print_builtin_help();
+            for group in ["files", "text", "system", "users", "other"] {
+                print_coreutils_group(group);
+            }
+            kprintln!("Shell features:");
+            kprintln!("  command1 | command2       pipe command output");
+            kprintln!("  command > FILE            replace an RSFS file");
+            kprintln!("  command >> FILE           append to an RSFS file");
+            kprintln!("  command < FILE            use an RSFS file as input");
+            kprintln!("  Up/Down                   browse history; Tab completes command names");
+            kprintln!("Desktop: click dock icons to open apps; mouse wheel or Page Up/Down scrolls the terminal.");
+            kprintln!("Try: help grep, help chmod, help pipes");
+        }
+        "shell" => {
+            print_builtin_help();
+            kprintln!("  pipes   command output flows into the next command");
+            kprintln!("  >, >>   write or append command output to an RSFS file");
+            kprintln!("  <       read command input from an RSFS file");
+            kprintln!("  Tab     complete command names");
+            kprintln!("  Up/Down browse command history");
+        }
+        "pipes" => {
+            kprintln!("Pipeline syntax: COMMAND | COMMAND [| COMMAND ...]");
+            kprintln!("Example: cat notes.txt | grep TODO | sort");
+            kprintln!("Pipeline output is captured in memory and passed as the next command's input.");
+        }
+        "redirect" => {
+            kprintln!("RSFS redirection:");
+            kprintln!("  COMMAND > FILE    create or replace FILE");
+            kprintln!("  COMMAND >> FILE   append to FILE");
+            kprintln!("  COMMAND < FILE    provide FILE contents as command input");
+            kprintln!("Redirection can be used in a pipeline, for example: cat < notes.txt | wc -l");
+        }
+        "files" | "text" | "system" | "users" | "other" => print_coreutils_group(topic.trim()),
+        command => print_one_command(command),
+    }
+}
+
+fn print_builtin_help() {
+    kprintln!("Shell and system commands:");
+    kprintln!("  cd PATH, pwd, ls [PATH], cat FILE, mkdir [-p] PATH, rm FILE, rmdir DIR");
+    kprintln!("  cp SRC DST, mv SRC DST, touch FILE, stat FILE, df, fsck");
+    kprintln!("  save FILE TEXT..., append FILE TEXT..., clear, echo TEXT, history");
+    kprintln!("  info, cpu, mem, memmap, disk, date, settime, time, res [WxH]");
+    kprintln!("  uptime, ticks, sleep SECONDS, format, mkfs, reboot, shutdown, halt");
+}
+
+fn coreutils_group(command: &str) -> &'static str {
+    if matches!(command, "cat" | "cp" | "df" | "dir" | "dirname" | "du" | "install" | "ls" | "mkdir" | "mktemp" | "mv" | "pwd" | "readlink" | "realpath" | "rm" | "rmdir" | "stat" | "touch" | "truncate" | "unlink" | "vdir") {
+        "files"
+    } else if matches!(command, "basename" | "base32" | "base64" | "basenc" | "b2sum" | "cksum" | "cmp" | "comm" | "csplit" | "cut" | "expand" | "fold" | "fmt" | "grep" | "head" | "join" | "md5sum" | "nl" | "od" | "paste" | "pr" | "ptx" | "sha1sum" | "sha224sum" | "sha256sum" | "sha384sum" | "sha512sum" | "sort" | "split" | "sum" | "tac" | "tail" | "tee" | "tr" | "unexpand" | "uniq" | "wc") {
+        "text"
+    } else if matches!(command, "arch" | "date" | "env" | "expr" | "factor" | "false" | "hostid" | "hostname" | "nproc" | "numfmt" | "printf" | "seq" | "shuf" | "sleep" | "sync" | "time" | "true" | "tty" | "uname" | "uptime" | "yes") {
+        "system"
+    } else if matches!(command, "groups" | "id" | "logname" | "pinky" | "printenv" | "useradd" | "users" | "who" | "whoami") {
+        "users"
+    } else {
+        "other"
+    }
+}
+
+fn print_coreutils_group(group: &str) {
+    let title = match group {
+        "files" => "File and directory commands",
+        "text" => "Text processing and checksums",
+        "system" => "System and numeric commands",
+        "users" => "User and environment commands",
+        _ => "Other coreutils commands",
+    };
+    kprintln!("{}:", title);
+    let mut column = 0usize;
+    for &command in crate::coreutils::COMMAND_NAMES {
+        if coreutils_group(command) != group {
+            continue;
+        }
+        kprint!("  {:<12}", command);
+        column += 1;
+        if column == 6 {
+            kprintln!("");
+            column = 0;
+        }
+    }
+    if column != 0 {
+        kprintln!("");
+    }
+}
+
+fn print_one_command(command: &str) {
+    match command {
+        "grep" => {
+            kprintln!("grep [OPTIONS] PATTERN [FILE...]");
+            kprintln!("  Search input or RSFS files. Common options: -i ignore case,");
+            kprintln!("  -n show line numbers, -v invert matches, -c count matches.");
+            kprintln!("  Example: cat notes.txt | grep -in todo");
+            return;
+        }
+        "ls" => {
+            kprintln!("ls [-aAlhR] [PATH...]");
+            kprintln!("  List RSFS entries. -a includes hidden names, -l shows details.");
+            return;
+        }
+        "cat" => {
+            kprintln!("cat [FILE...]");
+            kprintln!("  Print RSFS files; with no file, print piped or redirected input.");
+            return;
+        }
+        "cp" => {
+            kprintln!("cp [-r] SOURCE... DEST");
+            kprintln!("  Copy files or directories within RSFS.");
+            return;
+        }
+        "mv" => {
+            kprintln!("mv SOURCE... DEST");
+            kprintln!("  Move or rename RSFS files and directories.");
+            return;
+        }
+        "rm" => {
+            kprintln!("rm [-r] [-f] FILE...");
+            kprintln!("  Remove RSFS files; -r removes directories recursively.");
+            return;
+        }
+        "mkdir" => {
+            kprintln!("mkdir [-p] DIRECTORY...");
+            kprintln!("  Create RSFS directories; -p also creates missing parents.");
+            return;
+        }
+        "chmod" => {
+            kprintln!("chmod MODE FILE...");
+            kprintln!("  Set stored RSFS permission bits (octal modes such as 755 or 644).");
+            return;
+        }
+        "chown" | "chgrp" => {
+            kprintln!("{} OWNER FILE...", command);
+            kprintln!("  Set RSFS owner metadata. Account switching and permission enforcement are not implemented.");
+            return;
+        }
+        "useradd" => {
+            kprintln!("useradd [-m] [-u UID] [-g GID] USER");
+            kprintln!("  Add a local account; -m creates its home directory.");
+            return;
+        }
+        "id" => {
+            kprintln!("id [USER]");
+            kprintln!("  Show the current account IDs, or look up a local account.");
+            return;
+        }
+        "wc" => {
+            kprintln!("wc [-l] [-w] [-c] [FILE...]");
+            kprintln!("  Count lines, words, and bytes from files or piped input.");
+            return;
+        }
+        _ => {}
+    }
+    if crate::coreutils::COMMAND_NAMES.contains(&command) {
+        kprintln!("{}: built-in coreutils command", command);
+        kprintln!("  Runs inside the RustOS kernel against RSFS and shell input/output.");
+        kprintln!("  GNU-style options are supported where implemented; process, device,");
+        kprintln!("  and host operating-system features are unavailable in this kernel.");
+        kprintln!("  Try '{} --help' for command-specific usage when supported.", command);
+        return;
+    }
+    match command {
+        "help" => kprintln!("help [all|shell|files|text|system|users|COMMAND]  show command help"),
+        "cd" => kprintln!("cd PATH  change directory; supports ., .., and absolute paths"),
+        "date" | "time" => kprintln!("date [set YYYY-MM-DD HH:MM:SS]  show or set the RTC clock"),
+        "settime" => kprintln!("settime YYYY-MM-DD HH:MM:SS  set the displayed system clock"),
+        "res" | "resolution" => kprintln!("res [WIDTHxHEIGHT]  show or change display resolution"),
+        "save" => kprintln!("save FILE TEXT...  create a file; asks before replacing an existing file"),
+        "append" => kprintln!("append FILE TEXT...  append text to an RSFS file"),
+        "format" | "mkfs" => kprintln!("{}  format RSFS and erase its contents", command),
+        "reboot" | "shutdown" | "halt" => kprintln!("{}  control or stop the machine", command),
+        "pipes" | "redirect" => help_command(command),
+        _ => kprintln!("help: no command named '{}'", command),
+    }
 }
 
 fn parse_ymd(s: &str) -> Option<(u16, u8, u8)> {
@@ -716,58 +927,7 @@ fn execute_single(line: &str, history: &History) {
 
     match cmd {
         "help" => {
-            kprintln!("commands:");
-            kprintln!("  help      show this help");
-            kprintln!("  clear     clear the screen");
-            kprintln!("  echo TXT  print TXT");
-            kprintln!("  info      system, CPU, framebuffer and cursor info");
-            kprintln!("  mem       UEFI memory map summary");
-            kprintln!("  memmap    detailed UEFI memory map");
-            kprintln!("  cpu       CPUID vendor/brand/features");
-            kprintln!("  disk      ATA IDENTIFY (primary master)");
-            kprintln!("  date      show RTC date/time (UTC)");
-            kprintln!("  date set YYYY-MM-DD HH:MM:SS   set the CMOS RTC clock");
-            kprintln!("  settime YYYY-MM-DD HH:MM:SS    set the clock (or HH:MM:SS only)");
-            kprintln!("  time      alias of date");
-            kprintln!("  res       show current resolution and available modes");
-            kprintln!("  res WxH   switch resolution (presets or custom 640x480..8192x8192;");
-            kprintln!("            ex: 800x600 1024x768 1280x720 1360x768 1920x1080 2560x1440 3840x2160)");
-            kprintln!("  ls [PATH] list files/folders in RSFS (default: current folder)");
-            kprintln!("  cd PATH   change current folder (., .., /a/b supported)");
-            kprintln!("  pwd       show current folder path");
-            kprintln!("  mkdir [-p] PATH   create a folder (-p creates parents)");
-            kprintln!("  rmdir PATH   remove an empty folder");
-            kprintln!("  cat PATH  print a file from RSFS");
-            kprintln!("  save PATH TEXT...   create an RSFS file (asks before overwrite)");
-            kprintln!("  append PATH TEXT... append text to an RSFS file");
-            kprintln!("  rm PATH   delete a file from RSFS");
-            kprintln!("  touch PATH   create an empty file if missing");
-            kprintln!("  cp SRC DST   copy a file (DST folder = keep name; file overwritten)");
-            kprintln!("  mv SRC DST   move/rename a file or folder (DST folder = move inside)");
-            kprintln!("  stat PATH    show type, size, blocks and timestamp");
-            kprintln!("  df        show RSFS disk usage");
-            kprintln!("  fsck      check RSFS chains, sizes and leaks");
-            kprintln!("  format    format RSFS (erases all files)");
-            kprintln!("  mkfs      alias for format (erases all files)");
-            kprintln!("  ticks     timer ticks since boot");
-            kprintln!("  uptime    time since boot");
-            kprintln!("  sleep N   wait N seconds (0..60) using PIT ticks");
-            kprintln!("  history   show command history");
-            kprintln!("  pipes     connect commands with '|', e.g. echo hello | wc");
-            kprintln!("  redirect  write/read RSFS files with '>', '>>', '<', e.g. ls > out.txt");
-            kprintln!("  reboot    reset the machine (ACPI/8042 reset)");
-            kprintln!("  shutdown [-now]  power off via ACPI S5");
-            kprintln!("  halt      halt the CPU");
-            kprintln!("  crash     trigger a kernel panic (demo)");
-            kprintln!("  coreutils: {}", crate::coreutils::COMMAND_NAMES.join(" "));
-            kprintln!("  Up/Down   browse command history; Tab completes commands");
-            kprintln!("  mouse     dock apps: Terminal Files Paint Clock Monitor Snake");
-            kprintln!("            click a dock app to open/switch/hide it; drag the");
-            kprintln!("            title bar; close [X] (dock button reopens it)");
-            kprintln!("  files     Files app: click/Enter opens folders, toolbar or");
-            kprintln!("            Ctrl+C/X/V copies, cuts and pastes; Ctrl+R refreshes");
-            kprintln!("            Paint > Save BMP opens a save dialog: choose folder,");
-            kprintln!("            create a folder, and type the file name (arrows/Enter)");
+            help_command(rest);
         }
         "clear" => crate::fb::clear(),
         "echo" => kprintln!("{}", rest),
