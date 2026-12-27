@@ -322,29 +322,66 @@ pub fn cmd_tail(rest: &str) -> () {
 
 pub fn cmd_tac(rest: &str) -> () {
     let args = split_args(rest);
+    let mut sep = "\n".to_string();
     let mut files: Vec<String> = Vec::new();
-    for a in &args {
-        if a == "--" { continue; }
-        if a.starts_with('-') && a.len() > 1 && a != "-" {
+    let mut i = 0usize;
+    while i < args.len() {
+        let a = &args[i];
+        if a == "--" { files.extend_from_slice(&args[i + 1..]); break; }
+        if a == "-s" || a == "--separator" {
+            i += 1;
+            if i >= args.len() { usage("tac", "option requires an argument -- 's'"); return; }
+            sep = args[i].clone();
+        } else if let Some(v) = a.strip_prefix("--separator=") {
+            sep = v.to_string();
+        } else if a.starts_with("-s") && a.len() > 2 {
+            sep = a[2..].to_string();
+        } else if a.starts_with('-') && a.len() > 1 {
             usage("tac", &format!("invalid option '{}'", a));
             return;
+        } else {
+            files.push(a.clone());
         }
-        files.push(a.clone());
+        i += 1;
     }
+    let sep = decode_escapes_simple(&sep);
+    if sep.is_empty() { usage("tac", "separator cannot be empty"); return; }
     let files = if files.is_empty() { alloc::vec!["-".to_string()] } else { files };
     for path in files {
         let Some(data) = read_file("tac", &path) else { continue; };
         if data.is_empty() { continue; }
-        let ends_nl = data.last() == Some(&b'\n');
-        let lines = split_lines(&data);
-        for (idx, line) in lines.iter().rev().enumerate() {
-            print_bytes(line);
-            let is_last = idx + 1 == lines.len();
-            if !is_last || ends_nl {
-                kprintln!();
+        let mut recs: Vec<&[u8]> = Vec::new();
+        let mut start = 0usize;
+        let mut p = 0usize;
+        while p + sep.len() <= data.len() {
+            if &data[p..p + sep.len()] == sep.as_slice() {
+                recs.push(&data[start..p + sep.len()]);
+                p += sep.len();
+                start = p;
+            } else {
+                p += 1;
             }
         }
+        if start < data.len() { recs.push(&data[start..]); }
+        for rec in recs.iter().rev() { print_bytes(rec); }
     }
+}
+
+fn decode_escapes_simple(s: &str) -> Vec<u8> {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0usize;
+    while i < b.len() {
+        if b[i] == b'\\' && i + 1 < b.len() {
+            i += 1;
+            out.push(match b[i] { b'n' => b'\n', b't' => b'\t', b'r' => b'\r', b'0' => 0, x => x });
+            i += 1;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    out
 }
 
 struct WcStat {
@@ -510,7 +547,28 @@ fn parse_sort_number(s: &str) -> f64 {
     s[start..i].parse::<f64>().unwrap_or(0.0)
 }
 
-fn cmp_sort_lines(a: &[u8], b: &[u8], numeric: bool, fold: bool, ignore_blanks: bool) -> Ordering {
+fn sort_key<'a>(line: &'a [u8], key: Option<usize>, sep: Option<u8>) -> &'a [u8] {
+    let Some(k) = key else { return line; };
+    if let Some(d) = sep {
+        let mut it = line.split(|&c| c == d);
+        return it.nth(k).unwrap_or(&[]);
+    }
+    let mut idx = 0usize;
+    let mut i = 0usize;
+    while i < line.len() {
+        while i < line.len() && line[i].is_ascii_whitespace() { i += 1; }
+        if i >= line.len() { break; }
+        let start = i;
+        while i < line.len() && !line[i].is_ascii_whitespace() { i += 1; }
+        if idx == k { return &line[start..i]; }
+        idx += 1;
+    }
+    &[]
+}
+
+fn cmp_sort_lines(a: &[u8], b: &[u8], numeric: bool, fold: bool, ignore_blanks: bool, key: Option<usize>, sep: Option<u8>) -> Ordering {
+    let a = sort_key(a, key, sep);
+    let b = sort_key(b, key, sep);
     if numeric {
         let sa = String::from_utf8_lossy(a);
         let sb = String::from_utf8_lossy(b);
@@ -552,6 +610,8 @@ pub fn cmd_sort(rest: &str) -> () {
     let mut fold = false;
     let mut ignore_blanks = false;
     let mut output: Option<String> = None;
+    let mut key_field: Option<usize> = None;
+    let mut field_sep: Option<u8> = None;
     let mut files: Vec<String> = Vec::new();
     let mut i = 0usize;
     while i < args.len() {
@@ -576,8 +636,34 @@ pub fn cmd_sort(rest: &str) -> () {
         } else if a == "-k" || a == "--key" || a == "-t" || a == "--field-separator" {
             i += 1;
             if i >= args.len() { usage("sort", "option requires an argument"); return; }
-        } else if a.starts_with("--key=") || a.starts_with("--field-separator=") { }
-        else if a.starts_with('-') && a.len() > 1 && !a.starts_with("--") {
+            if a == "-k" || a == "--key" {
+                let v = &args[i];
+                let num = v.split(|c| c == ',' || c == '.').next().unwrap_or("");
+                match num.parse::<usize>() {
+                    Ok(n) if n > 0 => key_field = Some(n - 1),
+                    _ => { usage("sort", &format!("invalid field number: '{}'", v)); return; }
+                }
+            } else {
+                field_sep = args[i].as_bytes().first().copied();
+            }
+        } else if let Some(v) = a.strip_prefix("--key=") {
+            let num = v.split(|c| c == ',' || c == '.').next().unwrap_or("");
+            match num.parse::<usize>() {
+                Ok(n) if n > 0 => key_field = Some(n - 1),
+                _ => { usage("sort", &format!("invalid field number: '{}'", v)); return; }
+            }
+        } else if let Some(v) = a.strip_prefix("--field-separator=") {
+            field_sep = v.as_bytes().first().copied();
+        } else if a.starts_with("-k") && a.len() > 2 {
+            let v = &a[2..];
+            let num = v.split(|c| c == ',' || c == '.').next().unwrap_or("");
+            match num.parse::<usize>() {
+                Ok(n) if n > 0 => key_field = Some(n - 1),
+                _ => { usage("sort", &format!("invalid field number: '{}'", v)); return; }
+            }
+        } else if a.starts_with("-t") && a.len() > 2 {
+            field_sep = a.as_bytes()[2..].first().copied();
+        } else if a.starts_with('-') && a.len() > 1 && !a.starts_with("--") {
             for c in a[1..].chars() {
                 match c {
                     'r' => reverse = true,
@@ -606,7 +692,7 @@ pub fn cmd_sort(rest: &str) -> () {
         }
     }
     lines.sort_by(|a, b| {
-        let mut o = cmp_sort_lines(a, b, numeric, fold, ignore_blanks);
+        let mut o = cmp_sort_lines(a, b, numeric, fold, ignore_blanks, key_field, field_sep);
         if reverse { o = o.reverse(); }
         o
     });
@@ -614,7 +700,7 @@ pub fn cmd_sort(rest: &str) -> () {
         let mut dedup: Vec<Vec<u8>> = Vec::new();
         for line in lines {
             if let Some(last) = dedup.last() {
-                if cmp_sort_lines(last, &line, numeric, fold, ignore_blanks) == Ordering::Equal {
+                if cmp_sort_lines(last, &line, numeric, fold, ignore_blanks, key_field, field_sep) == Ordering::Equal {
                     continue;
                 }
             }
@@ -805,11 +891,27 @@ pub fn cmd_paste(rest: &str) -> () {
         } else if a.starts_with("-d") && a.len() > 2 {
             delims_spec = Some(a[2..].to_string());
         } else if a.starts_with('-') && a.len() > 1 && !a.starts_with("--") {
-            for c in a[1..].chars() {
-                if c == 's' { serial = true; }
-                else if c == 'd' { usage("paste", "option requires an argument -- 'd'"); return; }
-                else { usage("paste", &format!("invalid option -- '{}'", c)); return; }
+            let bytes = a.as_bytes();
+            let mut j = 1usize;
+            let mut bad = None;
+            while j < bytes.len() {
+                match bytes[j] as char {
+                    's' => { serial = true; j += 1; }
+                    'd' => {
+                        if j + 1 < bytes.len() {
+                            delims_spec = Some(a[j + 1..].to_string());
+                            j = bytes.len();
+                        } else {
+                            i += 1;
+                            if i >= args.len() { usage("paste", "option requires an argument -- 'd'"); return; }
+                            delims_spec = Some(args[i].clone());
+                            j = bytes.len();
+                        }
+                    }
+                    other => { bad = Some(other); break; }
+                }
             }
+            if let Some(c) = bad { usage("paste", &format!("invalid option -- '{}'", c)); return; }
         } else if a.starts_with('-') && a != "-" {
             usage("paste", &format!("unrecognized option '{}'", a));
             return;
@@ -1591,7 +1693,7 @@ fn expand_tr_set(set: &str) -> Vec<u8> {
 pub fn cmd_tr(rest: &str) {
     let args=split_args(rest);let mut delete=false;let mut squeeze=false;let mut complement=false;let mut sets=Vec::new();
     for a in args {if a.starts_with('-')&&a.len()>1&&!a.starts_with("--"){for c in a[1..].chars(){match c{'d'=>delete=true,'s'=>squeeze=true,'c'|'C'=>complement=true,_=>{usage("tr",&format!("unsupported option '{}'",a));return;}}}}else{match a.as_str(){"--delete"=>delete=true,"--squeeze-repeats"=>squeeze=true,"--complement"=>complement=true,_ if a.starts_with('-')&&a!="-"=>{usage("tr",&format!("unsupported option '{}'",a));return;},_=>sets.push(a)}}}
-    if sets.is_empty()||(!delete&&sets.len()<2)||(delete&&sets.len()>2){usage("tr","usage: tr [-cds] SET1 [SET2]");return;}
+    if sets.is_empty()||(!delete&&!squeeze&&sets.len()<2)||sets.len()>2||(sets.len()<2&&!delete&&!squeeze){usage("tr","usage: tr [-cds] SET1 [SET2]");return;}
     let set1=expand_tr_set(&sets[0]);let set2=sets.get(1).map(|s|expand_tr_set(s)).unwrap_or_default();
     let Some(input)=read_file("tr","-") else{return;};let mut out=Vec::with_capacity(input.len());let mut last=None;
     for b in input {let in_set=set1.contains(&b);let selected=if complement{!in_set}else{in_set};if delete&&selected{continue;}let mapped=if !delete&&selected&&!set2.is_empty(){let pos=set1.iter().position(|x|*x==b);if complement&&pos.is_none(){*set2.last().unwrap()}else{set2[pos.unwrap_or(0).min(set2.len()-1)]}}else{b};

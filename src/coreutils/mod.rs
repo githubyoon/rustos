@@ -913,7 +913,7 @@ fn cmd_env(cmd: &str, rest: &str) {
         let nul = args.iter().any(|a| a == "-0" || a == "--null");
         let names: Vec<&str> = args.iter().filter(|a| a.as_str() != "-0" && a.as_str() != "--null").map(|s| s.as_str()).collect();
         if names.is_empty() {
-            for (_, value) in VARS { kprint!("{}{}", value, if nul { "\0" } else { "\n" }); }
+            for (name, value) in VARS { kprint!("{}={}{}", name, value, if nul { "\0" } else { "\n" }); }
         } else {
             for wanted in names {
                 if let Some((_, value)) = VARS.iter().find(|(name, _)| *name == wanted) {

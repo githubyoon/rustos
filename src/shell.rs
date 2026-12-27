@@ -1,5 +1,6 @@
 //! A tiny line-based kernel shell with command history and Tab completion.
 
+use alloc::string::String;
 use core::sync::atomic::{AtomicU64, Ordering};
 use crate::interrupts::TIMER_HZ;
 use crate::keyboard::{KEY_DOWN, KEY_UP};
@@ -524,10 +525,145 @@ fn split_pipeline(line: &str) -> alloc::vec::Vec<&str> {
     stages
 }
 
+struct Redirect {
+    input: Option<String>,
+    output: Option<String>,
+    append: bool,
+}
+
+/// Read one (possibly quoted) redirection filename starting at byte `start`.
+fn read_redirect_word(s: &str, start: usize) -> Option<(String, usize)> {
+    let b = s.as_bytes();
+    let mut i = start;
+    while i < b.len() && (b[i] == b' ' || b[i] == b'\t') { i += 1; }
+    if i >= b.len() { return None; }
+    let mut out = String::new();
+    let mut any = false;
+    let mut quote = 0u8;
+    while i < b.len() {
+        let c = b[i];
+        if quote == b'\'' {
+            if c == b'\'' { quote = 0; i += 1; }
+            else { out.push(c as char); i += 1; }
+        } else if quote == b'"' {
+            if c == b'"' { quote = 0; i += 1; }
+            else if c == b'\\' && i + 1 < b.len() { out.push(b[i + 1] as char); i += 2; }
+            else { out.push(c as char); i += 1; }
+        } else if c == b'\'' || c == b'"' {
+            quote = c; any = true; i += 1;
+        } else if c == b'\\' && i + 1 < b.len() {
+            out.push(b[i + 1] as char); i += 2; any = true;
+        } else if c == b' ' || c == b'\t' || c == b'<' || c == b'>' || c == b'|' {
+            break;
+        } else {
+            out.push(c as char); i += 1; any = true;
+        }
+    }
+    if any { Some((out, i)) } else { None }
+}
+
+/// Strip `<`, `>` and `>>` redirections from a pipeline stage.
+fn parse_redirects(line: &str) -> Option<(String, Redirect)> {
+    let b = line.as_bytes();
+    let mut red = Redirect { input: None, output: None, append: false };
+    let mut out = String::new();
+    let mut seg_start = 0usize;
+    let mut i = 0usize;
+    while i < b.len() {
+        let c = b[i];
+        if c == b'\'' || c == b'"' {
+            let q = c;
+            i += 1;
+            while i < b.len() {
+                let d = b[i];
+                i += 1;
+                if q == b'"' && d == b'\\' && i < b.len() { i += 1; continue; }
+                if d == q { break; }
+            }
+            continue;
+        }
+        if c == b'\\' {
+            i = (i + 2).min(b.len());
+            continue;
+        }
+        if c == b'<' || c == b'>' {
+            out.push_str(&line[seg_start..i]);
+            let op = c;
+            i += 1;
+            let mut append = false;
+            if op == b'>' && i < b.len() && b[i] == b'>' {
+                append = true;
+                i += 1;
+            }
+            let Some((word, next)) = read_redirect_word(line, i) else {
+                kprintln!("shell: syntax error: missing redirection target");
+                return None;
+            };
+            if op == b'<' {
+                red.input = Some(word);
+            } else {
+                red.output = Some(word);
+                red.append = append;
+            }
+            seg_start = next;
+            i = next;
+            continue;
+        }
+        i += 1;
+    }
+    out.push_str(&line[seg_start..]);
+    Some((out, red))
+}
+
+fn execute_stage(stage: &str, history: &History, pipe_in: Option<alloc::vec::Vec<u8>>, intermediate: bool) -> Option<alloc::vec::Vec<u8>> {
+    let Some((cmdline, red)) = parse_redirects(stage) else {
+        crate::coreutils::set_pipe_input(None);
+        return if intermediate { Some(alloc::vec::Vec::new()) } else { None };
+    };
+    let input = if let Some(path) = red.input {
+        match crate::rsfs::read_vec(&path) {
+            Ok(v) => Some(v),
+            Err(e) => {
+                kprintln!("shell: {}: {}", path, e.message());
+                crate::coreutils::set_pipe_input(None);
+                return if intermediate { Some(alloc::vec::Vec::new()) } else { None };
+            }
+        }
+    } else {
+        pipe_in
+    };
+    crate::coreutils::set_pipe_input(input);
+    let capture = intermediate || red.output.is_some();
+    if capture {
+        crate::begin_console_capture();
+        execute_single(cmdline.trim(), history);
+        let captured = crate::end_console_capture();
+        crate::coreutils::set_pipe_input(None);
+        if let Some(path) = red.output {
+            let ok = if red.append {
+                let mut data = crate::rsfs::read_vec(&path).unwrap_or_default();
+                data.extend_from_slice(&captured);
+                crate::rsfs::write_file(&path, &data)
+            } else {
+                crate::rsfs::write_file(&path, &captured)
+            };
+            if let Err(e) = ok {
+                kprintln!("shell: {}: {}", path, e.message());
+            }
+            if intermediate { return Some(alloc::vec::Vec::new()); }
+            return None;
+        }
+        return Some(captured);
+    }
+    execute_single(cmdline.trim(), history);
+    crate::coreutils::set_pipe_input(None);
+    None
+}
+
 fn execute(line: &str, history: &History) {
     let stages = split_pipeline(line.trim());
     if stages.len() <= 1 {
-        execute_single(line, history);
+        execute_stage(line.trim(), history, None, false);
         return;
     }
     if stages.iter().any(|s| s.is_empty()) {
@@ -537,14 +673,8 @@ fn execute(line: &str, history: &History) {
 
     let mut input: Option<alloc::vec::Vec<u8>> = None;
     for (i, stage) in stages.iter().enumerate() {
-        crate::coreutils::set_pipe_input(input.take());
-        if i + 1 < stages.len() {
-            crate::begin_console_capture();
-            execute_single(stage, history);
-            input = Some(crate::end_console_capture());
-        } else {
-            execute_single(stage, history);
-        }
+        let intermediate = i + 1 < stages.len();
+        input = execute_stage(stage, history, input.take(), intermediate);
     }
     crate::coreutils::set_pipe_input(None);
 }
@@ -623,6 +753,7 @@ fn execute_single(line: &str, history: &History) {
             kprintln!("  sleep N   wait N seconds (0..60) using PIT ticks");
             kprintln!("  history   show command history");
             kprintln!("  pipes     connect commands with '|', e.g. echo hello | wc");
+            kprintln!("  redirect  write/read RSFS files with '>', '>>', '<', e.g. ls > out.txt");
             kprintln!("  reboot    reset the machine (ACPI/8042 reset)");
             kprintln!("  shutdown [-now]  power off via ACPI S5");
             kprintln!("  halt      halt the CPU");

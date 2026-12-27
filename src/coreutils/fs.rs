@@ -941,10 +941,10 @@ pub fn cmd_df(rest: &str) -> () {
     let _ = paths;
 }
 
-fn du_entry(path: &str, show_all: bool, out: &mut Vec<(u64, String)>) -> Result<u64, FsError> {
-    let (info, _) = rsfs::stat(path)?;
+fn du_entry(path: &str, show_all: bool, apparent: bool, out: &mut Vec<(u64, String)>) -> Result<u64, FsError> {
+    let (info, blocks) = rsfs::stat(path)?;
     if !info.is_dir {
-        let sz = info.size as u64;
+        let sz = if apparent { info.size as u64 } else { blocks as u64 * 512 };
         if show_all {
             out.push((sz, path.to_string()));
         }
@@ -956,12 +956,14 @@ fn du_entry(path: &str, show_all: bool, out: &mut Vec<(u64, String)>) -> Result<
         let name = e.name_str();
         let child = join_path(path, name);
         if e.is_dir {
-            let sub = du_entry(&child, show_all, out)?;
+            let sub = du_entry(&child, show_all, apparent, out)?;
             total += sub;
         } else {
-            total += e.size as u64;
+            let blocks = rsfs::stat(&child).map(|(_, b)| b).unwrap_or(0);
+            let sz = if apparent { e.size as u64 } else { blocks as u64 * 512 };
+            total += sz;
             if show_all {
-                out.push((e.size as u64, child.clone()));
+                out.push((sz, child.clone()));
             }
         }
     }
@@ -1041,9 +1043,12 @@ pub fn cmd_du(rest: &str) -> () {
     let mut all_lines: Vec<(u64, String)> = Vec::new();
     for op in operands {
         let before = all_lines.len();
-        match du_entry(&op, show_all, &mut all_lines) {
+        match du_entry(&op, show_all, bytes_mode, &mut all_lines) {
             Ok(sz) => {
                 grand += sz;
+                if all_lines.len() == before {
+                    all_lines.push((sz, op.clone()));
+                }
                 if summary {
                     let slice = &all_lines[before..];
                     if let Some(last) = slice.last() {
@@ -1063,7 +1068,7 @@ pub fn cmd_du(rest: &str) -> () {
     }
     for (bytes, path) in all_lines {
         let val = if human {
-            human_size(bytes)
+            if bytes == 0 { "0".to_string() } else { human_size(((bytes + 1023) / 1024) * 1024) }
         } else if bytes_mode {
             format!("{}", bytes)
         } else if mib {

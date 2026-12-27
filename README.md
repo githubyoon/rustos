@@ -302,6 +302,9 @@ supports `if=`, `of=`, `bs=`, `count=`, and `skip=`.
 
 명령 출력은 파이프로 다음 명령에 전달할 수 있습니다. 예: `cat notes.txt | sort | uniq` 또는
 `echo hello world | wc`. 파일을 인자로 지정하지 않은 텍스트 명령은 파이프 입력을 읽습니다.
+셸은 RSFS 파일 리다이렉션도 지원합니다: `ls -l > out.txt`, `echo more >> out.txt`,
+`wc -l < out.txt` (파이프와 함께 사용 가능: `cat a.txt | sort > sorted.txt`).
+따옴표 안의 `|`, `<`, `>`는 일반 문자로 취급됩니다.
 
 ## Layout
 
@@ -328,7 +331,11 @@ src/cpu.rs            # CPUID 프로브 (벤더/브랜드/기능/하이퍼바이
 src/ata.rs            # ATA PIO IDENTIFY 프로브 + LBA28 멀티섹터 PIO(REP IN/OUTSW)/캐시 플러시
 src/rsfs.rs           # RSFS 파일 시스템 (GPT 탐색/포맷/마운트, FAT/디렉터리 캐시, 경로/폴더, 배치 I/O, 읽기/쓰기/삭제/df)
 src/serial.rs         # COM1 16550 (인라인 asm in/out), 폴링 입력
-src/shell.rs          # 라인 편집기(Shell::feed) + 명령 실행 (히스토리/Tab, GUI 버튼 submit, RSFS 명령)
+src/shell.rs          # 라인 편집기(Shell::feed) + 명령 실행 (히스토리/Tab, 파이프/리다이렉션, GUI 버튼 submit, RSFS 명령)
+src/coreutils/mod.rs  # GNU coreutils 호환 내장 명령 디스패치 (date/echo/printf/seq/expr/...)
+src/coreutils/fs.rs   # 파일/디스크 명령 (ls/cp/mv/rm/mkdir/stat/df/du/touch/truncate/...)
+src/coreutils/text.rs # 텍스트 명령 (cat/head/tail/wc/sort/uniq/cut/paste/grep/tr/od/...)
+src/coreutils/hash.rs # 해시/인코딩 명령 (md5sum/sha1sum/sha256sum/cksum/base32/base64)
 src/allocator.rs      # 2 MiB 정적 힙
 scripts/mkimg.py      # GPT + FAT32 ESP + RSFS 파티션 이미지 생성기 (외부 도구 불필요)
 scripts/mkvmware.sh   # VMware용 VMDK + VMX + 부팅 ISO 번들 생성
