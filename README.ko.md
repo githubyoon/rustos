@@ -1,0 +1,346 @@
+# RustOS v0.3 — a bare-metal x86_64 OS in Rust (UEFI)
+
+[English](README.md) | [한국어](README.ko.md) | [日本語](README.ja.md) | [简体中文](README.zh-CN.md) | [Español](README.es.md) | [Français](README.fr.md) | [Deutsch](README.de.md)
+
+**UEFI 애플리케이션(`EFI/BOOT/BOOTX64.EFI`)**으로 빌드되며, OVMF/PC UEFI 펌웨어가
+실행한 뒤 32bpp 선형 프레임버퍼를 인계하고 커널이 CPU·화면·타이머·키보드·마우스·디스크를
+직접 제어합니다. 화면 백엔드는 세 가지를 자동으로 선택합니다.
+
+- **Bochs VBE DISPI** (QEMU `-vga std`, Bochs, VirtualBox): 임의의 `WxH` 모드를
+  런타임에 직접 프로그래밍하고 `ExitBootServices()`로 부팅 서비스를 종료합니다.
+- **VMware SVGA II** (VMware Workstation/ESXi, 15ad:0405): PCI BAR0 I/O 레지스터로
+  임의의 `WxH` 모드를 직접 프로그래밍하고, BAR2 명령 FIFO의 `SVGA_CMD_UPDATE`로
+  변경된 프레임버퍼 영역을 호스트 화면에 전달합니다. `ExitBootServices()`로 부팅
+  서비스를 종료하므로 VMware UEFI GOP의 고정 모드 목록 제한을 받지 않습니다.
+- **UEFI GOP** (VM이 아닌 실제 UEFI 하드웨어): 부팅 서비스를 유지한 채 런타임에
+  펌웨어 `GOP->SetMode()`를 호출해 펌웨어가 제공하는 모드를 전환합니다.
+
+```
+UEFI (OVMF/실제 펌웨어) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/main.rs)
+   ├─ COM1 시리얼 + 2 MiB 정적 힙 초기화
+   ├─ 디스플레이 백엔드 초기화 (1280x800 우선)
+   │    ├─ Bochs VBE 있음: VBE 모드 설정 후 ExitBootServices()
+   │    ├─ VMware SVGA II 있음: BAR0 레지스터 + BAR2 FIFO 설정 후 ExitBootServices()
+   │    └─ 없음(실제 하드웨어): GOP 32bpp 모드 선택, 워치독 해제,
+   │         Boot Services 유지 + 메모리 맵 스냅샷
+   ├─ GDT/TSS + IDT (예외 핸들러, IST 더블폴트 스택)
+   ├─ 8259 PIC 리맵 (0x20..0x2F), 로컬 APIC 비활성화
+   ├─ PIT 100 Hz (IRQ0) + PS/2 키보드 (IRQ1) + PS/2 마우스 / vmmouse (IRQ12)
+   ├─ 자체 프레임버퍼 GUI 데스크톱 (상단 상태바 + 드래그 가능한 창 + 하단 독)
+   ├─ RTC(CMOS) 시계, CPUID 프로브, ATA PIO 드라이버
+   ├─ RSFS(RustOS 파일 시스템) 마운트 — GPT 파티션 자동 탐색, 첫 부팅 시 자동 포맷
+   └─ 시리얼(COM1) + PS/2 키보드 셸
+```
+
+## Features
+
+- **UEFI 부팅**: `x86_64-unknown-uefi` 타깃과 `uefi` 크레이트를 사용해
+  단일 `BOOTX64.EFI` 이미지로 빌드됩니다. 별도 어셈블리 부트로더나 링커 스크립트가
+  필요 없습니다.
+- **GUI 데스크톱**: 1280x800 기본 프레임버퍼에 직접 그리는 자체 데스크톱(런타임 해상도
+  변경 시 창·독·앱 레이아웃을 다시 계산하며, 작은 화면에서는 앱 캔버스를 자동 축소).
+  - 상단 상태바: RustOS 로고/버전, 마우스 모드(`vmmouse abs` / `PS/2 mouse`),
+    CMOS RTC 실시간 UTC 시계(1초마다 갱신).
+  - 공유 창: 둥근 모서리 없이 그린 타이틀바/그림자/테두리와 한 번에 하나의 활성 앱.
+    타이틀바를 드래그해 창을 옮겨도 앱 상태/스크롤백 텍스트가 유지되며, `X` 버튼으로
+    닫고 독의 앱 버튼으로 다시 엽니다. 독에서 활성 앱 버튼을 다시 누르면 창을 숨깁니다.
+  - 내장 앱 (독에서 클릭해 전환):
+    - `Terminal`: 텍스트 콘솔 뷰포트(기본 72x32자)와 셸.
+    - `Files`: RSFS 그래픽 파일 관리자. 현재 폴더 경로, 폴더 우선 목록(크기/날짜),
+      `Up`/`Root`/`New Folder`/`Rename`/`Copy`/`Cut`/`Paste`/`Delete`/`Refresh`
+      버튼과 페이지 이동을 제공합니다. 항목은 클릭해 선택하고 폴더는 두 번 클릭(또는
+      Enter)으로 들어가며, 방향키 탐색, `Backspace` 상위 이동, `Ctrl+C`/`Ctrl+X`/
+      `Ctrl+V`, `Ctrl+R` 단축키를 지원합니다. 모든 변경은 RSFS에 즉시 반영되어 셸과
+      같은 파일 시스템을 공유합니다(폴더는 `Cut`/`Paste`로 이동, 빈 폴더만 삭제).
+    - `Paint`: 760x420 캔버스에 마우스 드래그로 그리기. 12색 팔레트, S/M/L 브러시,
+      `Clear canvas` 버튼, `Save BMP...` 버튼(저장 대화상자에서 현재 폴더 표시·폴더
+      진입/상위 이동/루트 이동/페이지 이동·새 폴더 생성·파일 선택·파일 이름 입력 후
+      24비트 BMP로 인코딩해 RSFS에 저장, 확장자가 없으면 `.BMP` 자동 추가, 저장 중에는
+      `Saving...` 표시). 대화상자에서는 방향키로 항목 선택·폴더 진입/상위 이동,
+      Enter로 열기/저장, `Ctrl+U`로 입력 지우기, Esc로 닫기를 할 수 있고 마지막 저장
+      폴더를 기억합니다. 그림은 앱을 전환해도 보존됩니다.
+    - `Clock`: 아날로그 시계(시/분/초침, 눈금) + 큰 디지털 UTC 시각, 날짜/요일,
+      초 진행 바. RTC를 읽어 1초마다 갱신됩니다.
+    - `Monitor`: 업타임/틱/IRQ/패킷/포인터 모드/힙/RAM/비디오/CPU 요약과 최근
+      마우스·키보드 IRQ 활동 막대 그래프.
+    - `Snake`: 24x16 격자 스네이크 게임. 방향키/WASD 조종, `P` 일시정지,
+      게임 오버 후 Space/Enter 또는 `Restart` 버튼으로 재시작. 점수/최고점/길이 표시.
+  - 하단 독: `Terminal`, `Files`, `Paint`, `Clock`, `Monitor`, `Snake`, `Help`, `Clear`,
+    `Reboot`, `Shutdown` 버튼. 마우스 호버/클릭 하이라이트. 명령 버튼(`Help`/`Clear`/
+    `Reboot`/`Shutdown`)은 터미널로 전환해 셸 명령을 실행하며, 창이 닫혀 있어도 창을
+    다시 엽니다.
+  - 앱 프레임은 오프스크린 버퍼(1080x500)에 그린 뒤 한 번에 블릿하고, 창 드래그는
+    기존 픽셀을 복사하므로 갱신 시 깜빡임이 없습니다. VMware SVGA에서는 변경된
+    픽셀들의 바운딩 박스만 `SVGA_CMD_UPDATE`로 보내므로 4K/5K에서도 입력 반응이
+    유지됩니다.
+- **RSFS 파일 시스템**: OS가 직접 만든 자체 파일 시스템.
+  - 디스크 이미지의 GPT에 `RustOS RSFS` 타입 파티션(32 MiB)을 만들고, 커널이
+    GPT 엔트리를 스캔해 파티션을 찾습니다. FAT32 ESP와는 완전히 별개입니다.
+  - 온디스크 구조: 슈퍼블록(`RSFS` 매직/버전/레이아웃) + 블록 체인 테이블(FAT 역할) +
+    공유 디렉터리 엔트리 테이블(64바이트 엔트리 512개) + 데이터 블록. 각 엔트리는
+    이름/크기/수정 시각/첫 블록/체인과 함께 폴더 여부(`flags` bit 1) 및 부모 폴더 ID
+    (`parent`, 루트는 0)를 저장해 계층 폴더를 표현합니다. 기존 v1 파티션의 플랫 엔트리는
+    `parent=0`, 일반 파일로 자연스럽게 호환되며 버전은 1을 유지합니다. 빈 파일과 여러
+    블록에 걸친 큰 파일, 중첩 폴더를 지원합니다.
+  - ATA PIO LBA28 멀티섹터 읽기/쓰기(`REP INSW/OUTSW`, 최대 16섹터 배치, IRQ 비활성
+    폴링)로 동작하며, 드라이브 캐시 플러시는 파일 단위로 한 번만 수행합니다.
+  - 디렉터리 엔트리 테이블(32 KiB)과 FAT를 메모리에 캐시해 `ls`/`stat`/`cat` 조회 시
+    디스크를 읽지 않으며, 파일 읽기/쓰기/복사는 연속 블록을 멀티섹터 배치로 전송합니다.
+    포맷/마운트/FAT 플러시도 연속 섹터를 묶어 처리하고, `df`는 사용 블록 수를
+    증분 추적합니다. 1 MiB급 `DRAW.BMP` 저장·복사도 수십 ms 수준입니다.
+  - 첫 부팅 시 파티션이 비어 있으면 자동 포맷하고, 이후에는 마운트해 파일을
+    유지합니다. `./build.sh`로 이미지를 다시 만들어도 기존 RSFS 파티션은 보존됩니다.
+  - 경로는 `/` 구분자, 절대(`/a/b`)·상대(`a/b`) 경로, `.`/`..`, 선행/중복 `/`를
+    지원하며 최대 127바이트입니다. 각 이름은 최대 32바이트이고 공백/`/`/`\`/제어문자,
+    `.`/`..` 이름은 거부합니다.
+  - 셸에서 `ls`, `cd`, `pwd`, `mkdir`, `rmdir`, `cat`, `save`, `append`, `rm`, `touch`,
+    `cp`, `mv`, `stat`, `df`, `fsck`, `format`(`mkfs`)로 직접 파일/폴더를 다루고,
+    GUI `Files` 앱에서 폴더 탐색·새 폴더·이름 변경·복사/이동·삭제를 하거나,
+    Paint 앱의 `Save BMP...` 대화상자로 폴더를 고르거나 새 폴더를 만든 뒤 원하는
+    파일 이름으로 그림을 저장할 수 있습니다. `cp`/`mv`의 대상이 기존 폴더면 그 안으로
+    원래 이름을 유지해 복사/이동하며, 빈 폴더만 `rmdir`할 수 있습니다(현재 폴더와 그
+    조상/자손 폴더는 삭제·이동 불가). `save`로 이미 존재하는 파일을 덮어쓰려 하면
+    `Overwrite? [y/N]` 확인을 먼저 묻습니다.
+- **해상도 변경**: 셸의 `res WxH`(별칭 `resolution`)로 실행 중에 전환합니다.
+  창/독/터미널 레이아웃과 Paint 캔버스·앱 상태를 유지한 채 다시 그립니다.
+  - `res`(인자 없음): 현재 해상도, 백엔드, 사용 가능한 모드 목록을 표시합니다.
+  - **프리셋 34종**: 640x480, 720x480, 720x576, 800x600, 832x624, 960x540,
+    960x640, 1024x600, 1024x768, 1152x864, 1280x720, 1280x768, 1280x800,
+    1280x960, 1280x1024, 1360x768, 1366x768, 1400x1050, 1440x900, 1600x900,
+    1600x1200, 1680x1050, 1920x1080, 1920x1200, 1920x1440, 2048x1152,
+    2048x1536, 2560x1080, 2560x1440, 2560x1600, 3440x1440, 3840x2160,
+    4096x2160, 5120x2880.
+  - **사용자 지정 해상도**: `res 1232x776`처럼 640x480..8192x8192 범위의 임의
+    `WxH`를 지정할 수 있습니다.
+  - **Bochs VBE 경로**: `W`가 8의 배수이고 32bpp 프레임버퍼가 비디오 메모리
+    (실행 스크립트에서는 64 MiB)에 들어가야 합니다. 1366x768처럼 폭이 8의 배수가
+    아닌 모드는 QEMU VBE가 폭을 8 단위로 잘라내므로 명확한 오류를 냅니다
+    (대신 `1360x768` 또는 GOP 경로의 `1366x768` 사용). 64 MiB로 5120x2880까지 지원.
+  - **VMware SVGA 경로**: PCI 15ad:0405(SVGA II)의 BAR0 레거시 I/O 레지스터로
+    `SVGA_REG_ENABLE`, `SVGA_REG_WIDTH/HEIGHT`, `PITCHLOCK`을 직접 설정합니다.
+    BAR2 FIFO를 초기화하고 32bpp 선형 모드가 64 MiB VRAM과 `svga.maxWidth`/
+    `maxHeight` 한도에 들어가면 34종 프리셋과 임의 `WxH`(예: 1366x768, 5120x2880)를
+    모두 즉시 전환할 수 있습니다. VMware 호스트 화면은 VRAM을 계속 스캔하지 않으므로
+    프레임버퍼를 그린 뒤 변경 영역의 `SVGA_CMD_UPDATE`를 FIFO에 넣고 `SVGA_REG_SYNC`로
+    전달합니다. SVGA3처럼 FIFO가 GMR 기반인 변형은 무리하게 구동하지 않고 UEFI GOP로
+    폴백합니다.
+  - **UEFI GOP 경로(실제 하드웨어)**: 펌웨어가 광고하는 32bpp RGBX/BGRX 선형
+    모드만 선택할 수 있으며, `res` 목록에 실제 사용 가능한 모드가 표시됩니다.
+    Boot Services를 유지하므로 `ExitBootServices` 이후에는 불가능한 런타임
+    `SetMode`가 동작합니다. 런타임 호출 동안에는 펌웨어의 원래 GDTR/IDTR과
+    세그먼트 선택자를 복원하고, 복귀 후 커널 GDT/IDT/세그먼트를 되돌립니다.
+    펌웨어 `SetMode`가 PIC/PIT/APIC를 건드릴 수 있어 호출 후 타이머/IRQ를 재무장합니다.
+  - 작은 해상도(640x480, 800x600 등)에서는 독 버튼과 글자를 1x 스케일로 줄이고,
+    고정 1080x500 앱 캔버스를 창 뷰포트에 맞춰 자동 축소 표시하며 마우스 좌표를
+    역변환하므로 Files/Paint/Clock/Monitor/Snake도 그대로 조작할 수 있습니다.
+  - 실제 하드웨어 없이 GOP 경로를 검증하려면 `./build.sh --features force-gop`로
+    빌드해 QEMU에서도 VBE를 건너뛰고 UEFI GOP 런타임 전환 경로를 사용합니다.
+- **시계 설정**: `date set YYYY-MM-DD HH:MM:SS` 또는 `settime`으로 CMOS RTC를
+  직접 설정합니다(`HH:MM:SS`만 주면 날짜는 유지). `date`/`time`으로 현재 UTC를 확인합니다.
+  OS가 표시하는 시계(상태바/Clock 앱/`date`/RSFS 타임스탬프)는 `src/rtc.rs`의
+  `CLOCK_OFFSET_SECS`만큼 하드웨어 RTC보다 늦게 표시하며, 현재 `-60`초(1분 늦춤)로
+  설정되어 있습니다. `date set`은 표시 시계 기준으로 입력한 시각이 보이도록
+  RTC에 기록합니다.
+- **자체 콘솔**: UEFI GOP 32bpp 선형 프레임버퍼(RGBX/BGRX 자동 대응)에 직접
+  비트맵 폰트(8x8, 2x 스케일)를 그립니다. 문자 그리드를 유지해 창 이동/숨김
+  후에도 텍스트를 그대로 재렌더링합니다. 스크롤, 백스페이스, 줄바꿈 처리 지원.
+- **마우스**: PS/2 마우스(IRQ12) 3바이트 패킷 디코더 + QEMU `vmmouse` 절대 좌표 모드 +
+  프레임버퍼 위에 직접 그리는 소프트웨어 화살표 커서(픽셀 백업/복원).
+  `vmmouse`가 없으면 PS/2 상대 이동으로 자동 폴백하며, 두 경우 모두 동일한
+  `mouse::BUTTONS` 상태로 GUI 클릭/드래그를 처리합니다.
+- **성능 최적화**: release 빌드는 `opt-level=3` + fat LTO + `codegen-units=1`로
+  빌드합니다. 프레임버퍼 글리프는 스캔라인 버퍼를 행 단위(`rep movsd`/`rep stosd`)로
+  복사하고, 앱 캔버스 텍스트는 런(run) 단위로 기록하며, 축소 표시 블릿은 고정소수점
+  스텝으로 정수 나눗셈을 제거했습니다. 이벤트 루프는 마우스 이동이 대기 중일 때만
+  커서를 다시 그려 유휴 상태에서 호스트 화면 갱신을 발생시키지 않습니다.
+- **자체 인터럽트**: GDT/TSS(더블폴트 IST), IDT, 모든 x86 예외 핸들러, 스푸리어스 IRQ 처리.
+- **타이머**: PIT 100 Hz → `ticks` 증가, `uptime` 표시.
+- **키보드**: PS/2 i8042 초기화(IRQ1 + set2→set1 translation + 스캔 활성화),
+  US 배열, Shift/Caps Lock, 백스페이스, Ctrl+C(좌/우 Ctrl), 키패드 Enter/Slash.
+- **셸 편집**: ↑/↓ 명령 히스토리(16개, 시리얼 `ESC[A/B` 포함), Tab 명령 자동완성.
+- **입력 경로 2개**: PS/2 키보드와 COM1 시리얼.
+- **하드웨어 프로브**: `cpu`(CPUID), `disk`(primary master ATA IDENTIFY),
+  `date`(CMOS RTC UTC), `memmap`(UEFI 메모리 맵 상세).
+  RTC는 업데이트 진행 플래그(UIP)를 읽기 전후로 확인하고 연속 두 스냅샷이 일치할
+  때만 채택해, 분/초 경계에서 한 번에 튀는 오독을 방지합니다.
+- **힙 할당자**: 2 MiB BSS 힙 (`linked_list_allocator`).
+- **패닉 화면**: 패닉 메시지를 화면과 시리얼에 출력 후 정지.
+- **전원 제어**: `reboot`(ACPI 0xCF9 + 8042 리셋, 트리플폴트 폴백), `shutdown` /
+  `shutdown -now`(ACPI S5).
+
+## Requirements
+
+- Rust **nightly** (`abi_x86_interrupt` 기능 사용) + `x86_64-unknown-uefi` 타깃
+  (`rust-toolchain.toml`이 자동 선택)
+- `qemu-system-x86_64` 및 `edk2-ovmf` (OVMF UEFI 펌웨어), `python3`
+  - Arch: `sudo pacman -S qemu-system-x86 edk2-ovmf python`
+
+## Build
+
+```sh
+./build.sh            # dev 빌드 (opt-level = 2 로 기본 최적화)
+./build.sh --release  # release 빌드
+# -> target/esp/EFI/BOOT/BOOTX64.EFI
+# -> target/rustos-efi.img  (GPT + FAT32 ESP + RSFS 파티션, 67 MiB)
+```
+
+### VMware 번들 / UEFI 부팅 ISO
+
+```sh
+./build.sh --release
+./scripts/mkvmware.sh
+# -> target/vmware/RustOS/RustOS.vmx   (VMware Workstation UEFI VM)
+# -> target/vmware/RustOS/RustOS.vmdk  (IDE monolithicSparse 디스크)
+# -> target/rustos.iso                (UEFI El Torito 부팅 ISO)
+# -> target/vmware/RustOS/RustOS.iso   (ISO 사본)
+```
+
+- `scripts/mkvmware.sh`는 `target/rustos-efi.img`를 `qemu-img`로
+  `adapter_type=ide` VMDK로 변환하고 VMX를 작성합니다. RSFS가 커널의 ATA PIO
+  드라이버로 IDE 디스크를 읽으므로 VMDK는 반드시 `ide0:0`에 연결해야 하며,
+  SCSI 컨트롤러에 연결하면 RSFS가 마운트되지 않습니다.
+- `scripts/mkefiiso.py`는 `EFI/BOOT/BOOTX64.EFI`를 담은 4 MiB FAT16 El Torito
+  부팅 이미지를 만들고, VMware 번들 `mkisofs`(없으면 시스템 `mkisofs`/`genisoimage`/
+  `xorriso`)로 ISO를 만든 뒤 El Torito 플랫폼 ID를 EFI(`0xEF`)로 패치합니다.
+  ISO에는 RSFS 파티션이 없으므로 부팅 시 `[warn] RSFS: RSFS is not mounted`가
+  출력되고 파일 명령만 사용할 수 없으며, 셸과 GUI 데스크톱은 정상 동작합니다.
+- **VMware Workstation 사용**: `target/vmware/RustOS/RustOS.vmx`를 열고 전원을
+  켭니다(`vmrun start target/vmware/RustOS/RustOS.vmx gui`). 펌웨어는 UEFI,
+  메모리 512 MiB, 디스크는 IDE VMDK, VRAM 64 MiB, `svga.maxWidth=5120` /
+  `svga.maxHeight=2880`이며 시리얼 로그는 VM 폴더의 `serial.log`에 기록됩니다.
+  VMware SVGA II 네이티브 백엔드로 부팅해 `ExitBootServices` 후에도 34종 프리셋과
+  사용자 지정 `res WxH`가 모두 동작합니다(1366x768, 3840x2160, 5120x2880 포함).
+  테스트 환경(Workstation 26)에서 VNC/호스트 화면 표시, 모드 전환 후 전체 프레임
+  갱신, vmmouse 클릭·드래그, Paint 저장 대화상자의 폴더 생성·이동·파일 이름 지정
+  저장, 640x480 축소 레이아웃까지 확인했습니다.
+- **ISO 단독 부팅**: VMware에서 새 VM을 만들 때 펌웨어를 UEFI로, CD/DVD에
+  `target/rustos.iso`(또는 번들 `RustOS.iso`)를 지정합니다. 별도 디스크가 없으므로
+  RSFS 경고 후 셸/GUI로 진입합니다. 지속적인 파일 저장이 필요하면 VMDK/VMX를
+  사용하세요.
+- **헤드리스/VNC**: 기본 VMX에는 VNC가 꺼져 있습니다. 화면을 VNC로 보려면
+  VMX에 `RemoteDisplay.vnc.enabled = "TRUE"`와 `RemoteDisplay.vnc.port = "5901"`을
+  추가합니다.
+
+## Run
+
+```sh
+./run.sh       # headless: 시리얼 콘솔이 터미널에 연결
+./run-gui.sh   # GUI 창 (1280x800 데스크톱, 시리얼도 터미널에 연결)
+```
+
+`run.sh` / `run-gui.sh`는 시스템에 설치된 `OVMF_CODE` / `OVMF_VARS`를 찾아
+`target/rustos-efi.img`를 `-machine pc` + `-vga std` + `-global VGA.vgamem_mb=64`로
+부팅합니다(64 MiB 비디오 메모리로 5120x2880까지 지원).
+`run-gui.sh`는 X11/XWayland(`GDK_BACKEND=x11`)에서 GTK 창을 띄우며, vmmouse가
+호스트 포인터를 절대 좌표로 전달하므로 별도 포인터 그랩 없이 동작합니다.
+`-display gtk,show-menubar=off,zoom-to-fit=off`와 `GDK_SCALE=1`/`GDK_DPI_SCALE=1`로
+메뉴바와 호스트 스케일링을 끄므로, 호스트 화면에 들어가는 해상도(예: 1920x1080)는
+GTK 창 크기와 게스트 프레임버퍼가 1:1 픽셀로 일치합니다. 호스트 모니터보다 큰
+해상도는 게스트 쪽은 정상 전환되지만 창 일부가 호스트 화면 밖으로 나갈 수 있습니다.
+GUI에서도 키보드(PS/2)와 시리얼 입력은 모두 같은 셸로 들어갑니다.
+
+## Shell commands
+
+| 명령 | 설명 |
+|---|---|
+| `help` | 명령 목록 |
+| `clear` | 화면 지우기 |
+| `echo TXT` | TXT 출력 |
+| `info` | 시스템/CPU/프레임버퍼/마우스/인터럽트 정보 |
+| `mem` | UEFI 메모리 맵 요약 |
+| `memmap` | UEFI 메모리 맵 상세 (base/pages/size/type) |
+| `cpu` | CPUID 벤더·브랜드·family/model·기능·하이퍼바이저 |
+| `disk` | ATA IDENTIFY (primary master: 모델/시리얼/섹터/LBA48/DMA) |
+| `date` | CMOS RTC 현재 시각 (UTC) |
+| `date set YYYY-MM-DD HH:MM:SS` | CMOS RTC 시각 설정 (`HH:MM:SS`만 가능) |
+| `settime YYYY-MM-DD HH:MM:SS` | 시계 설정 (`date set`과 동일) |
+| `time` | `date`의 별칭 |
+| `res` | 현재 해상도와 지원 모드 표시 |
+| `res WxH` | 실행 중 해상도 변경 (프리셋 34종 또는 640x480..8192x8192 사용자 지정) |
+| `resolution WxH` | `res`의 별칭 |
+| `ls [PATH]` | RSFS 폴더 목록 (기본: 현재 폴더, 폴더는 `<DIR>`/`/` 표시) |
+| `cd PATH` | 현재 폴더 변경 (`.`/`..`/절대·상대 경로) |
+| `pwd` | 현재 폴더 절대 경로 표시 |
+| `mkdir [-p] PATH` | 폴더 생성 (`-p`는 없는 상위 폴더도 함께 생성) |
+| `rmdir PATH` | 빈 폴더 삭제 (현재 폴더·조상·자손은 거부) |
+| `cat PATH` | RSFS 파일 내용 출력 |
+| `save PATH TEXT...` | RSFS에 텍스트 파일 생성 (기존 파일이면 덮어쓰기 확인) |
+| `append PATH TEXT...` | RSFS 파일 끝에 텍스트 추가 |
+| `rm PATH` | RSFS 파일 삭제 (폴더는 `rmdir` 사용) |
+| `touch PATH` | 빈 파일 생성 (이미 있으면 유지) |
+| `cp SRC DST` | RSFS 파일 복사 (DST가 폴더면 그 안에 복사, 파일이면 덮어쓰기) |
+| `mv SRC DST` | RSFS 파일/폴더 이름 변경·이동 (DST가 폴더면 그 안으로 이동) |
+| `stat PATH` | RSFS 항목 종류/크기/블록 수/첫 블록/시각 |
+| `df` | RSFS 사용량/파일·폴더 수 |
+| `fsck` | RSFS 무결성 검사 (체인/크기/누수/교차 링크/폴더 부모) |
+| `format` | RSFS 포맷 (모든 파일 삭제) |
+| `mkfs` | `format`의 별칭 |
+| `ticks` | 부팅 이후 타이머 틱 |
+| `uptime` | 부팅 이후 시간 |
+| `sleep N` | PIT 틱 기준 N초 대기 (0..60, `hlt`로 유휴) |
+| `history` | 명령 히스토리 목록 |
+| `reboot` | 재부팅 (ACPI/8042 리셋, 트리플폴트 폴백) |
+| `shutdown` / `shutdown -now` | ACPI S5 전원 끄기 |
+| `halt` | CPU 정지 |
+| `crash` | 커널 패닉 발생 (데모) |
+
+다음 GNU coreutils 호환 명령도 셸에서 사용할 수 있습니다. 기존 셸 명령과
+이름이 겹치는 `cat`, `cp`, `date`, `df`, `echo`, `ls`, `mkdir`, `mv`, `pwd`,
+`rm`, `rmdir`, `sleep`, `stat`, `touch`, `uptime`은 coreutils 구현으로 실행됩니다.
+
+`base32`, `base64`, `basename`, `cksum`, `comm`, `cut`, `dirname`, `du`,
+`expand`, `expr`, `factor`, `false`, `head`, `hostid`, `hostname`, `id`,
+`logname`, `md5sum`, `mktemp`, `nl`, `nproc`, `od`, `paste`, `printf`,
+`realpath`, `seq`, `sha1sum`, `sha256sum`, `shuf`, `sort`, `sync`, `tac`,
+`tail`, `time`, `truncate`, `true`, `uname`, `unexpand`, `uniq`, `unlink`,
+`users`, `wc`, `who`, `whoami`, `grep`, `tr`, `tee`, `env`, `printenv`, `groups`,
+`tty`, `test`/`[`, `dir`, `vdir`, `fold`, `cmp`, `join`, `split`, `dd`.
+
+`grep` supports basic regular expressions (`.`, `*`, `^`, `$`) and common options
+such as `-i`, `-v`, `-n`, `-c`, `-l`, `-F`, `-x`, and `-w`. `tr` supports byte
+ranges, translation, deletion, and squeezing; `tee` can write pipe input to RSFS files.
+`join` combines two files on a key field, `split` writes chunks to RSFS, and `dd`
+supports `if=`, `of=`, `bs=`, `count=`, and `skip=`.
+
+명령 출력은 파이프로 다음 명령에 전달할 수 있습니다. 예: `cat notes.txt | sort | uniq` 또는
+`echo hello world | wc`. 파일을 인자로 지정하지 않은 텍스트 명령은 파이프 입력을 읽습니다.
+셸은 RSFS 파일 리다이렉션도 지원합니다: `ls -l > out.txt`, `echo more >> out.txt`,
+`wc -l < out.txt` (파이프와 함께 사용 가능: `cat a.txt | sort > sorted.txt`).
+따옴표 안의 `|`, `<`, `>`는 일반 문자로 취급됩니다.
+
+## Layout
+
+```
+Cargo.toml            # deps: uefi, x86_64, spin, linked_list_allocator, font8x8
+rust-toolchain.toml   # nightly + x86_64-unknown-uefi
+.cargo/config.toml    # 기본 타깃 (x86_64-unknown-uefi)
+src/main.rs           # UEFI 진입점, 디스플레이 백엔드 선택, 메모리 맵, kprint/패닉
+src/display.rs        # 해상도 프리셋/파서, VBE·SVGA·GOP 백엔드 선택과 런타임 전환 API
+src/svga.rs           # VMware SVGA II PCI 레지스터/FIFO 드라이버, SVGA_CMD_UPDATE 프레젠테이션
+src/gop.rs            # UEFI GOP 런타임 SetMode (Boot Services 유지, 펌웨어 테이블/세그먼트 스왑)
+src/fb.rs             # 프레임버퍼 텍스트 콘솔 (문자 그리드, RGBX/BGRX) + GUI 그리기/스케일 blit + 커서
+src/gui.rs            # 데스크톱 (상태바/공유 창/독), 앱 전환·클릭·드래그·호버 이벤트 루프
+src/apps.rs           # 내장 앱: Paint, Clock, System Monitor, Snake + 공용 그리기 헬퍼
+src/files_app.rs      # 내장 Files 앱: RSFS 폴더 탐색·이름 변경·복사/이동/삭제
+src/canvas.rs         # 오프스크린 캔버스 드로잉 프리미티브 (선/원/텍스트/블릿)
+src/interrupts.rs     # GDT/TSS/IDT, PIC/PIT/PS2 키보드+마우스, 예외 IRQ 핸들러, 펌웨어 호출 후 IRQ 재무장
+src/keyboard.rs       # 스캔코드 set 1 -> ASCII, 링 버퍼
+src/mouse.rs          # PS/2 마우스 3바이트 패킷 디코더 -> 커서 이동
+src/vmmouse.rs        # QEMU vmmouse 절대 좌표 포인터 드라이버 (sysv64 ABI)
+src/rtc.rs            # CMOS RTC 읽기/설정 (UIP 확인 + 연속 스냅샷 검증, BCD/12·24시간 대응)
+src/vbe.rs            # Bochs VBE DISPI 임의 해상도 런타임 전환 (VRAM/정렬 검증, 실패 시 복원)
+src/cpu.rs            # CPUID 프로브 (벤더/브랜드/기능/하이퍼바이저)
+src/ata.rs            # ATA PIO IDENTIFY 프로브 + LBA28 멀티섹터 PIO(REP IN/OUTSW)/캐시 플러시
+src/rsfs.rs           # RSFS 파일 시스템 (GPT 탐색/포맷/마운트, FAT/디렉터리 캐시, 경로/폴더, 배치 I/O, 읽기/쓰기/삭제/df)
+src/serial.rs         # COM1 16550 (인라인 asm in/out), 폴링 입력
+src/shell.rs          # 라인 편집기(Shell::feed) + 명령 실행 (히스토리/Tab, 파이프/리다이렉션, GUI 버튼 submit, RSFS 명령)
+src/coreutils/mod.rs  # GNU coreutils 호환 내장 명령 디스패치 (date/echo/printf/seq/expr/...)
+src/coreutils/fs.rs   # 파일/디스크 명령 (ls/cp/mv/rm/mkdir/stat/df/du/touch/truncate/...)
+src/coreutils/text.rs # 텍스트 명령 (cat/head/tail/wc/sort/uniq/cut/paste/grep/tr/od/...)
+src/coreutils/hash.rs # 해시/인코딩 명령 (md5sum/sha1sum/sha256sum/cksum/base32/base64)
+src/allocator.rs      # 2 MiB 정적 힙
+scripts/mkimg.py      # GPT + FAT32 ESP + RSFS 파티션 이미지 생성기 (외부 도구 불필요)
+scripts/mkvmware.sh   # VMware용 VMDK + VMX + 부팅 ISO 번들 생성
+scripts/mkefiiso.py   # FAT16 El Torito EFI 부팅 ISO 생성기 (플랫폼 ID 패치)
+build.sh / run.sh / run-gui.sh
+```

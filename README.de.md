@@ -1,0 +1,377 @@
+# RustOS v0.3 — ein Bare-Metal-x86_64-Betriebssystem in Rust (UEFI)
+
+[English](README.md) | [한국어](README.ko.md) | [日本語](README.ja.md) | [简体中文](README.zh-CN.md) | [Español](README.es.md) | [Français](README.fr.md) | [Deutsch](README.de.md)
+
+RustOS wird als **UEFI-Anwendung (`EFI/BOOT/BOOTX64.EFI`)** gebaut. OVMF-/PC-UEFI-Firmware
+führt sie aus und übergibt einen linearen 32bpp-Framebuffer; danach steuert der Kernel CPU,
+Anzeige, Timer, Tastatur, Maus und Datenträger direkt. Drei Anzeige-Backends werden
+automatisch ausgewählt:
+
+- **Bochs VBE DISPI** (QEMU `-vga std`, Bochs, VirtualBox): programmiert beliebige
+  `WxH`-Modi zur Laufzeit und beendet die Boot-Services mit `ExitBootServices()`.
+- **VMware SVGA II** (VMware Workstation/ESXi, 15ad:0405): programmiert beliebige
+  `WxH`-Modi über PCI-BAR0-E/A-Register und überträgt geänderte Framebuffer-Bereiche per
+  `SVGA_CMD_UPDATE` auf der BAR2-Befehlswarteschlange an den Host. `ExitBootServices()` wird
+  aufgerufen, daher ist es nicht auf die feste Modusliste des VMware-UEFI-GOP beschränkt.
+- **UEFI GOP** (echte UEFI-Hardware außerhalb von VMs): hält die Boot-Services am Leben und
+  ruft zur Laufzeit `GOP->SetMode()` der Firmware auf, um zwischen den von der Firmware
+  angebotenen Modi zu wechseln.
+
+```
+UEFI (OVMF / real firmware) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/main.rs)
+   ├─ COM1 serial + 2 MiB static heap initialization
+   ├─ display backend init (prefers 1280x800)
+   │    ├─ Bochs VBE present: set VBE mode, then ExitBootServices()
+   │    ├─ VMware SVGA II present: configure BAR0 registers + BAR2 FIFO, then ExitBootServices()
+   │    └─ otherwise (real hardware): pick GOP 32bpp mode, disable watchdog,
+   │         keep Boot Services alive + snapshot memory map
+   ├─ GDT/TSS + IDT (exception handlers, IST double-fault stack)
+   ├─ remap 8259 PIC (0x20..0x2F), disable local APIC
+   ├─ PIT 100 Hz (IRQ0) + PS/2 keyboard (IRQ1) + PS/2 mouse / vmmouse (IRQ12)
+   ├─ custom framebuffer GUI desktop (top status bar + draggable windows + bottom dock)
+   ├─ RTC (CMOS) clock, CPUID probe, ATA PIO driver
+   ├─ mount RSFS (RustOS File System) — auto-discovers GPT partition, formats on first boot
+   └─ serial (COM1) + PS/2 keyboard shell
+```
+
+## Funktionen
+
+- **UEFI-Boot**: wird mit dem Ziel `x86_64-unknown-uefi` und dem Crate `uefi` als einzelnes
+  `BOOTX64.EFI`-Image gebaut. Kein separater Bootloader in Assembler und kein Linkerskript
+  erforderlich.
+- **GUI-Desktop**: ein eigener Desktop, standardmäßig direkt in einen 1280x800-Framebuffer
+  gezeichnet (Fenster-, Dock- und App-Layout werden bei Laufzeit-Auflösungswechseln neu
+  berechnet, App-Canvases werden auf kleinen Bildschirmen automatisch herunterskaliert).
+  - Obere Statusleiste: RustOS-Logo/Version, Mausmodus (`vmmouse abs` / `PS/2 mouse`),
+    Live-CMOS-RTC-Uhr in UTC (jede Sekunde aktualisiert).
+  - Gemeinsames Fenster-Chrome: Titelleiste, Schatten und Rahmen ohne abgerundete Ecken, mit
+    jeweils nur einer aktiven App. Ziehen der Titelleiste verschiebt das Fenster unter
+    Beibehaltung von App-Zustand und Scrollback-Text; `X` schließt es und die Dock-Schaltfläche
+    öffnet es wieder. Erneutes Klicken auf die aktive Dock-Schaltfläche blendet das Fenster
+    aus.
+  - Integrierte Apps (Wechsel per Klick auf Dock-Schaltflächen):
+    - `Terminal`: Textkonsolen-Viewport (standardmäßig 72x32 Zeichen) und Shell.
+    - `Files`: grafischer RSFS-Dateimanager. Zeigt den Pfad des aktuellen Ordners, eine Liste
+      mit Ordnern zuerst (Größe/Datum) sowie Schaltflächen `Up`/`Root`/`New Folder`/`Rename`/
+      `Copy`/`Cut`/`Paste`/`Delete`/`Refresh` und Seitenblättern. Klick zum Auswählen,
+      Doppelklick (oder Enter) zum Betreten von Ordnern, Pfeiltasten-Navigation, Backspace
+      für übergeordneten Ordner sowie `Ctrl+C`/`Ctrl+X`/`Ctrl+V`/`Ctrl+R`-Kürzel. Jede
+      Änderung wird sofort in RSFS geschrieben und mit der Shell geteilt (Ordner werden per
+      `Cut`/`Paste` verschoben; nur leere Ordner können gelöscht werden).
+    - `Paint`: Zeichnen per Mausziehen auf einer 760x420-Leinwand. 12-Farben-Palette,
+      S/M/L-Pinsel, `Clear canvas` und `Save BMP...` (der Speichern-Dialog zeigt den
+      aktuellen Ordner und unterstützt Betreten/Aufsteigen in Ordner, Sprung zur Wurzel,
+      Seitenblättern, Ordnererstellung, Dateiauswahl und Dateinamenseingabe; das Bild wird
+      als 24-Bit-BMP kodiert und in RSFS gespeichert, `.BMP` wird ohne Erweiterung angehängt,
+      und während des Speicherns wird `Saving...` angezeigt). Im Dialog wählen Pfeiltasten
+      Elemente aus/navigieren durch Ordner, Enter öffnet/speichert, `Ctrl+U` leert die
+      Eingabe, Esc schließt, und der letzte Speicherordner wird gemerkt. Die Zeichnung bleibt
+      beim App-Wechsel erhalten.
+    - `Clock`: analoge Uhr (Stunden-/Minuten-/Sekundenzeiger, Skalenstriche), große digitale
+      UTC-Zeit, Datum/Wochentag und Sekunden-Fortschrittsbalken. Liest die RTC und
+      aktualisiert jede Sekunde.
+    - `Monitor`: Übersicht über Uptime/Ticks/IRQ/Pakete/Zeigermodus/Heap/RAM/Video/CPU sowie
+      Balkendiagramme der jüngsten Maus- und Tastatur-IRQ-Aktivität.
+    - `Snake`: Schlangenspiel auf 24x16-Raster. Pfeiltasten/WASD zum Bewegen, `P` für Pause
+      und Leertaste/Enter oder die `Restart`-Schaltfläche nach Game Over. Zeigt Punktzahl,
+      Highscore und Länge.
+  - Unteres Dock: Schaltflächen `Terminal`, `Files`, `Paint`, `Clock`, `Monitor`, `Snake`,
+    `Help`, `Clear`, `Reboot`, `Shutdown` mit Hover-/Klick-Hervorhebung. Befehls-Schaltflächen
+    (`Help`/`Clear`/`Reboot`/`Shutdown`) wechseln zum Terminal und führen Shell-Befehle aus;
+    sie öffnen das Fenster auch dann wieder, wenn es geschlossen ist.
+  - App-Frames werden in einen Offscreen-Puffer (1080x500) gerendert und auf einmal
+    geblittet; beim Ziehen werden vorhandene Pixel kopiert, sodass Aktualisierungen nicht
+    flackern. Unter VMware SVGA wird nur das umschließende Rechteck geänderter Pixel per
+    `SVGA_CMD_UPDATE` gesendet, wodurch die Eingabe selbst bei 4K/5K reaktionsschnell bleibt.
+- **RSFS-Dateisystem**: das eigene Dateisystem des OS.
+  - Erstellt eine `RustOS RSFS`-Partition (32 MiB) in der GPT des Datenträgerimages; der
+    Kernel durchsucht die GPT-Einträge, um sie zu finden. Sie ist vollständig vom FAT32-ESP
+    getrennt.
+  - On-Disk-Layout: Superblock (`RSFS`-Magie/Version/Layout) + Blockkettentabelle
+    (FAT-Rolle) + gemeinsame Verzeichniseintragstabelle (512 Einträge à 64 Byte) +
+    Datenblöcke. Jeder Eintrag speichert Name/Größe/mtime/erster Block/Kette sowie ein
+    Ordner-Flag (`flags` Bit 1) und die ID des Elternordners (`parent`, 0 für Wurzel), um
+    hierarchische Ordner darzustellen. Flache Einträge aus bestehenden v1-Partitionen bleiben
+    natürlich als reguläre Dateien mit `parent=0` kompatibel, und die Version bleibt 1. Leere
+    Dateien, große Dateien über mehrere Blöcke und verschachtelte Ordner werden unterstützt.
+  - Nutzt ATA-PIO-LBA28-Multisektor-Lese-/Schreibzugriffe (`REP INSW/OUTSW`, Batches bis 16
+    Sektoren, Polling mit deaktivierten IRQs) und leert den Laufwerkscache einmal pro
+    Dateioperation.
+  - Cacht die Verzeichniseintragstabelle (32 KiB) und die FAT im Speicher, sodass
+    `ls`/`stat`/`cat`-Abfragen den Datenträger nicht berühren; Datei-Lese-/Schreib-/Kopier-
+    zugriffe übertragen zusammenhängende Blöcke in Multisektor-Batches. Formatieren/Mounten/
+    FAT-Flush bündeln ebenfalls zusammenhängende Sektoren, und `df` verfolgt belegte Blöcke
+    inkrementell. Speichern/Kopieren einer 1-MiB-`DRAW.BMP` dauert nur einige zehn
+    Millisekunden.
+  - Formatiert eine leere Partition beim ersten Boot automatisch und mountet sie bei
+    späteren Boots, um Dateien zu erhalten. Das Neuerstellen des Images mit `./build.sh`
+    erhält die bestehende RSFS-Partition.
+  - Pfade verwenden `/`, unterstützen absolut (`/a/b`) und relativ (`a/b`), `.`/`..` sowie
+    führende/doppelte `/`, bis 127 Byte. Jeder Name hat höchstens 32 Byte; Leerraum, `/`,
+    `\`, Steuerzeichen und `.`/`..`-Namen werden abgelehnt.
+  - In der Shell lassen sich Dateien/Ordner mit `ls`, `cd`, `pwd`, `mkdir`, `rmdir`, `cat`,
+    `save`, `append`, `rm`, `touch`, `cp`, `mv`, `stat`, `df`, `fsck` und `format` (`mkfs`)
+    verwalten, oder man nutzt die GUI-App `Files` zum Durchsuchen, Erstellen von Ordnern,
+    Umbenennen, Kopieren/Verschieben und Löschen, oder den `Save BMP...`-Dialog von Paint,
+    um einen Ordner zu wählen/erstellen und unter einem Namen zu speichern. Ist das Ziel von
+    `cp`/`mv` ein bestehender Ordner, bleibt der ursprüngliche Name darin erhalten; nur leere
+    Ordner können per `rmdir` entfernt werden (der aktuelle Ordner und seine Vorfahren/
+    Nachfahren können weder gelöscht noch verschoben werden). Beim Überschreiben einer
+    bestehenden Datei mit `save` wird zuerst `Overwrite? [y/N]` gefragt.
+- **Auflösungswechsel**: zur Laufzeit mit Shell-`res WxH` (Alias `resolution`), wobei der
+  App-Zustand erhalten bleibt, Fenster-/Dock-/Terminal-Layout neu gezeichnet und
+  Paint-Canvas sowie App-Ansichten skaliert werden.
+  - `res` (ohne Argument): zeigt aktuelle Auflösung, Backend und verfügbare Modi.
+  - **34 Voreinstellungen**: 640x480, 720x480, 720x576, 800x600, 832x624, 960x540, 960x640,
+    1024x600, 1024x768, 1152x864, 1280x720, 1280x768, 1280x800, 1280x960, 1280x1024,
+    1360x768, 1366x768, 1400x1050, 1440x900, 1600x900, 1600x1200, 1680x1050, 1920x1080,
+    1920x1200, 1920x1440, 2048x1152, 2048x1536, 2560x1080, 2560x1440, 2560x1600,
+    3440x1440, 3840x2160, 4096x2160, 5120x2880.
+  - **Benutzerdefinierte Auflösungen**: beliebiges `WxH` im Bereich 640x480..8192x8192, z. B.
+    `res 1232x776`.
+  - **Bochs-VBE-Pfad**: `W` muss ein Vielfaches von 8 sein und der 32bpp-Framebuffer muss in
+    den Videospeicher passen (64 MiB in den Startskripten); Modi wie 1366x768, deren Breite
+    kein Vielfaches von 8 ist, erzeugen einen klaren Fehler, weil QEMU VBE die Breite auf
+    Vielfache von 8 kürzt (stattdessen `1360x768` oder GOP-`1366x768` verwenden). 64 MiB
+    unterstützen bis 5120x2880.
+  - **VMware-SVGA-Pfad**: programmiert direkt die Legacy-E/A-Register BAR0 des PCI 15ad:0405
+    (SVGA II) `SVGA_REG_ENABLE`, `SVGA_REG_WIDTH/HEIGHT` und `PITCHLOCK`. Nach Initialisierung
+    der BAR2-FIFO kann jeder lineare 32bpp-Modus sofort umgeschaltet werden, der in 64 MiB
+    VRAM passt und die Grenzen `svga.maxWidth`/`maxHeight` einhält, einschließlich aller 34
+    Voreinstellungen und beliebiger `WxH` wie 1366x768 oder 5120x2880. Da der VMware-Host den
+    VRAM nicht kontinuierlich scannt, werden nach dem Zeichnen des Framebuffers die
+    `SVGA_CMD_UPDATE`-Befehle der geänderten Bereiche eingereiht und mit `SVGA_REG_SYNC`
+    übermittelt. SVGA3-Varianten, deren FIFO auf GMR basiert, werden nicht erzwungen; sie
+    fallen auf UEFI GOP zurück.
+  - **UEFI-GOP-Pfad (echte Hardware)**: nur von der Firmware gemeldete lineare 32bpp-Modi
+    RGBX/BGRX können gewählt werden; `res` listet die tatsächlich verfügbaren Modi. Da die
+    Boot Services aktiv bleiben, funktioniert `SetMode` zur Laufzeit, was nach
+    `ExitBootServices` unmöglich wäre. Rund um Laufzeitaufrufe werden die ursprünglichen
+    GDTR/IDTR und Segmentselektoren der Firmware wiederhergestellt und danach GDT/IDT/
+    Segmente des Kernels zurückgesetzt. Da Firmware-`SetMode` PIC/PIT/APIC stören kann,
+    werden Timer/IRQs nach dem Aufruf neu scharfgeschaltet.
+  - Bei kleinen Auflösungen (640x480, 800x600 usw.) werden Dock-Schaltflächen und Glyphen auf
+    1x verkleinert und die feste 1080x500-App-Leinwand automatisch in den Fenster-Viewport
+    skaliert, mit inverser Mauskoordinatenabbildung, sodass Files/Paint/Clock/Monitor/Snake
+    nutzbar bleiben.
+  - Um den GOP-Pfad ohne echte Hardware zu prüfen, mit `./build.sh --features force-gop`
+    bauen; selbst in QEMU wird dabei VBE übersprungen und der UEFI-GOP-Laufzeitmoduswechsel
+    verwendet.
+- **Uhreinstellung**: setzt die CMOS-RTC direkt mit `date set YYYY-MM-DD HH:MM:SS` oder
+  `settime` (nur `HH:MM:SS` behält das Datum); prüft die aktuelle UTC mit `date`/`time`. Die
+  Anzeigeuhr des OS (Statusleiste/Clock-App/`date`/RSFS-Zeitstempel) ist gegenüber der
+  Hardware-RTC um `CLOCK_OFFSET_SECS` in `src/rtc.rs` versetzt, derzeit `-60` Sekunden (eine
+  Minute nach). `date set` schreibt die RTC so, dass die eingegebene Zeit unter der
+  angezeigten (versetzten) Uhr erscheint.
+- **Eigene Konsole**: zeichnet eine Bitmap-Schrift (8x8, 2x-Skalierung) direkt in den
+  linearen 32bpp-UEFI-GOP-Framebuffer (behandelt RGBX/BGRX automatisch). Behält ein
+  Zeichenraster, sodass Text nach Fensterverschieben/-ausblenden sauber neu gezeichnet wird.
+  Unterstützt Scrollen, Backspace und Zeilenumbruch.
+- **Maus**: PS/2-Maus (IRQ12)-3-Byte-Paketdecoder + QEMU-`vmmouse`-Absolutkoordinatenmodus +
+  in den Framebuffer direkt gezeichneter Software-Pfeilcursor (Pixel speichern/wiederherstellen).
+  Fällt automatisch auf relative PS/2-Bewegung zurück, wenn `vmmouse` fehlt; beide Pfade
+  steuern GUI-Klicks/Ziehen über denselben Zustand `mouse::BUTTONS`.
+- **Performance-Optimierungen**: Release-Builds verwenden `opt-level=3` + Fat LTO +
+  `codegen-units=1`. Framebuffer-Glyphen kopieren Scanline-Puffer zeilenweise
+  (`rep movsd`/`rep stosd`), App-Canvas-Text wird in Läufen geschrieben, und der skalierte
+  Blit nutzt Festkomma-Schritte, um Ganzzahldivision zu vermeiden. Die Ereignisschleife
+  zeichnet den Cursor nur bei ausstehender Mausbewegung neu, sodass der Leerlauf keine
+  Host-Anzeigeaktualisierungen verursacht.
+- **Eigene Interrupts**: GDT/TSS (Double-Fault-IST), IDT, alle x86-Ausnahmehandler und
+  Behandlung von Spurious-IRQs.
+- **Timer**: PIT mit 100 Hz erhöht `ticks`; `uptime` zeigt die Zeit seit dem Boot.
+- **Tastatur**: PS/2-i8042-Initialisierung (IRQ1 + set2→set1-Übersetzung + Scanning
+  aktiviert), US-Layout, Umschalt/Feststelltaste, Backspace, Strg+C (linke/rechte Strg) sowie
+  Ziffernblock-Enter/Slash.
+- **Shell-Bearbeitung**: ↑/↓-Befehlshistorie (16 Einträge, inklusive seriell `ESC[A/B`),
+  Tab-Befehlsvervollständigung.
+- **Zwei Eingabewege**: PS/2-Tastatur und COM1-Serie.
+- **Hardware-Sonden**: `cpu` (CPUID), `disk` (ATA IDENTIFY des primären Masters), `date`
+  (CMOS-RTC UTC), `memmap` (detaillierte UEFI-Speicherkarte). Die RTC prüft vor/nach dem
+  Lesen das Update-in-Progress-Flag (UIP) und akzeptiert nur zwei aufeinanderfolgende
+  übereinstimmende Momentaufnahmen, wodurch einmalige Fehllesungen an Minuten-/Sekunden-
+  grenzen vermieden werden.
+- **Heap-Allocator**: 2-MiB-BSS-Heap (`linked_list_allocator`).
+- **Panic-Bildschirm**: gibt die Panic-Meldung auf Bildschirm und Serie aus und hält dann an.
+- **Energieverwaltung**: `reboot` (ACPI 0xCF9 + 8042-Reset, Triple-Fault-Fallback),
+  `shutdown` / `shutdown -now` (ACPI S5).
+
+## Voraussetzungen
+
+- Rust **nightly** (nutzt `abi_x86_interrupt`) + Ziel `x86_64-unknown-uefi` (wird
+  automatisch durch `rust-toolchain.toml` gewählt)
+- `qemu-system-x86_64` und `edk2-ovmf` (OVMF-UEFI-Firmware), `python3`
+  - Arch: `sudo pacman -S qemu-system-x86 edk2-ovmf python`
+
+## Build
+
+```sh
+./build.sh            # Dev-Build (Standardoptimierung opt-level = 2)
+./build.sh --release  # Release-Build
+# -> target/esp/EFI/BOOT/BOOTX64.EFI
+# -> target/rustos-efi.img  (GPT + FAT32 ESP + RSFS partition, 67 MiB)
+```
+
+### VMware-Paket / UEFI-Boot-ISO
+
+```sh
+./build.sh --release
+./scripts/mkvmware.sh
+# -> target/vmware/RustOS/RustOS.vmx   (VMware Workstation UEFI VM)
+# -> target/vmware/RustOS/RustOS.vmdk  (IDE monolithicSparse disk)
+# -> target/rustos.iso                (UEFI El Torito boot ISO)
+# -> target/vmware/RustOS/RustOS.iso   (ISO copy)
+```
+
+- `scripts/mkvmware.sh` konvertiert `target/rustos-efi.img` mit `qemu-img` in eine VMDK mit
+  `adapter_type=ide` und schreibt die VMX. Da der Kernel IDE-Datenträger über seinen ATA-PIO-
+  Treiber liest, muss die VMDK an `ide0:0` hängen; an einem SCSI-Controller wird RSFS nicht
+  gemountet.
+- `scripts/mkefiiso.py` baut ein 4-MiB-FAT16-El-Torito-Bootimage mit `EFI/BOOT/BOOTX64.EFI`
+  und erstellt die ISO über das mitgelieferte `mkisofs` von VMware (oder das
+  System-`mkisofs`/`genisoimage`/`xorriso`) und patcht dann die El-Torito-Plattform-ID auf
+  EFI (`0xEF`). Die ISO hat keine RSFS-Partition, daher gibt der Boot
+  `[warn] RSFS: RSFS is not mounted` aus und Dateibefehle sind nicht verfügbar, während Shell
+  und GUI-Desktop normal funktionieren.
+- **Verwendung mit VMware Workstation**: `target/vmware/RustOS/RustOS.vmx` öffnen und
+  einschalten (`vmrun start target/vmware/RustOS/RustOS.vmx gui`). Firmware ist UEFI,
+  Speicher 512 MiB, Datenträger IDE-VMDK, VRAM 64 MiB, `svga.maxWidth=5120` /
+  `svga.maxHeight=2880`; das serielle Log geht in `serial.log` im VM-Ordner. Der Start mit
+  nativem VMware-SVGA-II-Backend unterstützt alle 34 Voreinstellungen und benutzerdefinierte
+  `res WxH` auch nach `ExitBootServices` (einschließlich 1366x768, 3840x2160 und 5120x2880).
+  In einer Testumgebung (Workstation 26) wurden VNC-/Host-Anzeige, Vollbild-Aktualisierung
+  nach Moduswechsel, vmmouse-Klick/Ziehen, Ordnererstellung/-navigation/Dateinamenseingabe im
+  Paint-Speicherdialog sowie das skalierte 640x480-Layout verifiziert.
+- **Nur vom ISO booten**: beim Erstellen einer neuen VM in VMware Firmware auf UEFI setzen
+  und `target/rustos.iso` (oder die `RustOS.iso` aus dem Paket) an CD/DVD anhängen. Ohne
+  separaten Datenträger warnt RSFS, und Shell/GUI starten ohne persistenten Dateispeicher;
+  für persistente Dateien die VMDK/VMX nutzen.
+- **Headless/VNC**: VNC ist in der Standard-VMX deaktiviert. Um den Bildschirm per VNC zu
+  sehen, `RemoteDisplay.vnc.enabled = "TRUE"` und `RemoteDisplay.vnc.port = "5901"` zur VMX
+  hinzufügen.
+
+## Ausführen
+
+```sh
+./run.sh       # headless: serial console attached to the terminal
+./run-gui.sh   # GUI window (1280x800 desktop, serial also attached to terminal)
+```
+
+`run.sh` / `run-gui.sh` finden die System-`OVMF_CODE` / `OVMF_VARS` und booten
+`target/rustos-efi.img` mit `-machine pc` + `-vga std` + `-global VGA.vgamem_mb=64`
+(64 MiB Videospeicher unterstützen bis 5120x2880). `run-gui.sh` öffnet ein GTK-Fenster unter
+X11/XWayland (`GDK_BACKEND=x11`); vmmouse liefert den Host-Zeiger als Absolutkoordinaten,
+daher ist kein Pointer-Grab nötig. `-display gtk,show-menubar=off,zoom-to-fit=off` und
+`GDK_SCALE=1`/`GDK_DPI_SCALE=1` deaktivieren Menüleiste und Host-Skalierung, sodass eine
+Auflösung, die auf den Host-Monitor passt (z. B. 1920x1080), pixelgenau 1:1 mit der
+GTK-Fenstergröße und dem Gast-Framebuffer übereinstimmt. Auflösungen größer als der
+Host-Monitor lassen sich im Gast weiterhin korrekt umschalten, aber ein Teil des Fensters
+kann außerhalb des Bildschirms liegen. Im GUI-Modus gelangen sowohl PS/2-Tastatur als auch
+serielle Eingabe in dieselbe Shell.
+
+## Shell-Befehle
+
+| Befehl | Beschreibung |
+|---|---|
+| `help` | Befehle auflisten |
+| `clear` | Bildschirm leeren |
+| `echo TXT` | TXT ausgeben |
+| `info` | System-/CPU-/Framebuffer-/Maus-/Interrupt-Info |
+| `mem` | UEFI-Speicherkarten-Übersicht |
+| `memmap` | Detaillierte UEFI-Speicherkarte (Basis/Seiten/Größe/Typ) |
+| `cpu` | CPUID-Hersteller/Marke/Familie/Modell/Funktionen/Hypervisor |
+| `disk` | ATA IDENTIFY (primärer Master: Modell/Serie/Sektoren/LBA48/DMA) |
+| `date` | Aktuelle CMOS-RTC-Zeit (UTC) |
+| `date set YYYY-MM-DD HH:MM:SS` | CMOS-RTC-Zeit setzen (nur `HH:MM:SS` erlaubt) |
+| `settime YYYY-MM-DD HH:MM:SS` | Uhr setzen (wie `date set`) |
+| `time` | Alias für `date` |
+| `res` | Aktuelle Auflösung und unterstützte Modi anzeigen |
+| `res WxH` | Auflösung zur Laufzeit umschalten (34 Voreinstellungen oder benutzerdefiniert 640x480..8192x8192) |
+| `resolution WxH` | Alias für `res` |
+| `ls [PATH]` | RSFS-Ordner auflisten (Standard: aktueller Ordner; Ordner als `<DIR>`/`/`) |
+| `cd PATH` | Aktuellen Ordner wechseln (`.`/`..`/absolute/relative Pfade) |
+| `pwd` | Absoluten Pfad des aktuellen Ordners ausgeben |
+| `mkdir [-p] PATH` | Ordner erstellen (`-p` erstellt auch fehlende Eltern) |
+| `rmdir PATH` | Leeren Ordner löschen (aktueller Ordner, Vorfahren, Nachfahren abgelehnt) |
+| `cat PATH` | RSFS-Datei ausgeben |
+| `save PATH TEXT...` | Textdatei in RSFS erstellen (fragt vor Überschreiben) |
+| `append PATH TEXT...` | Text an RSFS-Datei anhängen |
+| `rm PATH` | RSFS-Datei löschen (für Ordner `rmdir` verwenden) |
+| `touch PATH` | Leere Datei erstellen, falls fehlend (bestehende bleibt erhalten) |
+| `cp SRC DST` | RSFS-Datei kopieren (DST Ordner = hineinkopieren; Datei = überschreiben) |
+| `mv SRC DST` | RSFS-Datei oder -Ordner umbenennen/verschieben (DST Ordner = hineinverschieben) |
+| `stat PATH` | RSFS-Eintrag: Typ/Größe/Blöcke/erster Block/Zeit anzeigen |
+| `df` | RSFS-Nutzung/Datei- und Ordneranzahl |
+| `fsck` | RSFS-Integritätsprüfung (Ketten/Größen/Leaks/Kreuzverweise/Ordnereltern) |
+| `format` | RSFS formatieren (löscht alle Dateien) |
+| `mkfs` | Alias für `format` |
+| `ticks` | Timer-Ticks seit dem Boot |
+| `uptime` | Zeit seit dem Boot |
+| `sleep N` | N Sekunden anhand der PIT-Ticks warten (0..60, mit `hlt` im Leerlauf) |
+| `history` | Befehlshistorie anzeigen |
+| `reboot` | Neustart (ACPI/8042-Reset, Triple-Fault-Fallback) |
+| `shutdown` / `shutdown -now` | Ausschalten über ACPI S5 |
+| `halt` | CPU anhalten |
+| `crash` | Kernel-Panic auslösen (Demo) |
+
+Die Shell bietet außerdem GNU-coreutils-kompatible Befehle. Bestehende Shell-Befehle mit
+gleichem Namen — `cat`, `cp`, `date`, `df`, `echo`, `ls`, `mkdir`, `mv`, `pwd`, `rm`,
+`rmdir`, `sleep`, `stat`, `touch`, `uptime` — laufen über die coreutils-Implementierungen.
+
+`base32`, `base64`, `basename`, `cksum`, `comm`, `cut`, `dirname`, `du`, `expand`,
+`expr`, `factor`, `false`, `head`, `hostid`, `hostname`, `id`, `logname`, `md5sum`,
+`mktemp`, `nl`, `nproc`, `od`, `paste`, `printf`, `realpath`, `seq`, `sha1sum`,
+`sha256sum`, `shuf`, `sort`, `sync`, `tac`, `tail`, `time`, `truncate`, `true`,
+`uname`, `unexpand`, `uniq`, `unlink`, `users`, `wc`, `who`, `whoami`, `grep`, `tr`,
+`tee`, `env`, `printenv`, `groups`, `tty`, `test`/`[`, `dir`, `vdir`, `fold`, `cmp`,
+`join`, `split`, `dd`.
+
+`grep` unterstützt grundlegende reguläre Ausdrücke (`.`, `*`, `^`, `$`) und gängige
+Optionen wie `-i`, `-v`, `-n`, `-c`, `-l`, `-F`, `-x` und `-w`. `tr` unterstützt
+Byte-Bereiche, Übersetzung, Löschen und Zusammenziehen; `tee` schreibt Pipeline-Eingaben in
+RSFS-Dateien. `join` kombiniert zwei Dateien über ein Schlüsselfeld, `split` schreibt
+Teilstücke in RSFS, und `dd` unterstützt `if=`, `of=`, `bs=`, `count=` und `skip=`.
+
+Befehlsausgaben können per Pipeline an den nächsten Befehl weitergegeben werden:
+`cat notes.txt | sort | uniq` oder `echo hello world | wc`. Textbefehle ohne Dateioperand
+lesen Pipeline-Eingaben. Die Shell unterstützt außerdem RSFS-Umleitungen: `ls -l > out.txt`,
+`echo more >> out.txt`, `wc -l < out.txt` (auch mit Pipelines nutzbar:
+`cat a.txt | sort > sorted.txt`). `|`, `<` und `>` in Anführungszeichen werden als normale
+Zeichen behandelt.
+
+## Aufbau
+
+```
+Cargo.toml            # deps: uefi, x86_64, spin, linked_list_allocator, font8x8
+rust-toolchain.toml   # nightly + x86_64-unknown-uefi
+.cargo/config.toml    # default target (x86_64-unknown-uefi)
+src/main.rs           # UEFI entry point, display backend selection, memory map, kprint/panic
+src/display.rs        # resolution presets/parser, VBE/SVGA/GOP backend selection and runtime switching API
+src/svga.rs           # VMware SVGA II PCI register/FIFO driver, SVGA_CMD_UPDATE presentation
+src/gop.rs            # UEFI GOP runtime SetMode (keeps Boot Services, swaps firmware tables/segments)
+src/fb.rs             # framebuffer text console (char grid, RGBX/BGRX) + GUI drawing/scaled blit + cursor
+src/gui.rs            # desktop (status bar/shared window/dock), app switching, click/drag/hover event loop
+src/apps.rs           # built-in apps: Paint, Clock, System Monitor, Snake + shared drawing helpers
+src/files_app.rs      # built-in Files app: RSFS folder browsing/rename/copy/move/delete
+src/canvas.rs         # offscreen canvas drawing primitives (line/circle/text/blit)
+src/interrupts.rs     # GDT/TSS/IDT, PIC/PIT/PS2 keyboard+mouse, exception/IRQ handlers, IRQ rearm after firmware calls
+src/keyboard.rs       # scancode set 1 -> ASCII, ring buffer
+src/mouse.rs          # PS/2 mouse 3-byte packet decoder -> cursor movement
+src/vmmouse.rs        # QEMU vmmouse absolute coordinate pointer driver (sysv64 ABI)
+src/rtc.rs            # CMOS RTC read/set (UIP check + consecutive snapshot validation, BCD/12/24h)
+src/vbe.rs            # Bochs VBE DISPI arbitrary resolution runtime switching (VRAM/alignment checks, restore on failure)
+src/cpu.rs            # CPUID probe (vendor/brand/features/hypervisor)
+src/ata.rs            # ATA PIO IDENTIFY probe + LBA28 multi-sector PIO (REP IN/OUTSW)/cache flush
+src/rsfs.rs           # RSFS filesystem (GPT discovery/format/mount, FAT/directory cache, paths/folders, batch I/O, read/write/delete/df)
+src/serial.rs         # COM1 16550 (inline asm in/out), polled input
+src/shell.rs          # line editor (Shell::feed) + command execution (history/Tab, pipes/redirection, GUI button submit, RSFS commands)
+src/coreutils/mod.rs  # GNU coreutils-compatible built-in dispatch (date/echo/printf/seq/expr/...)
+src/coreutils/fs.rs   # filesystem/disk commands (ls/cp/mv/rm/mkdir/stat/df/du/touch/truncate/...)
+src/coreutils/text.rs # text commands (cat/head/tail/wc/sort/uniq/cut/paste/grep/tr/od/...)
+src/coreutils/hash.rs # hash/encoding commands (md5sum/sha1sum/sha256sum/cksum/base32/base64)
+src/allocator.rs      # 2 MiB static heap
+scripts/mkimg.py      # GPT + FAT32 ESP + RSFS partition image generator (no external tools needed)
+scripts/mkvmware.sh   # generate VMware VMDK + VMX + boot ISO bundle
+scripts/mkefiiso.py   # FAT16 El Torito EFI boot ISO generator (patches platform ID)
+build.sh / run.sh / run-gui.sh
+```
