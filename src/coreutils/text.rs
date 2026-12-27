@@ -1808,10 +1808,43 @@ fn expand_tr_set(set: &str) -> Vec<u8> {
     let mut out = Vec::new();
     let mut i = 0;
     while i < b.len() {
+        if i + 3 < b.len() && b[i] == b'[' && b[i + 1] == b':' {
+            if let Some(end_rel) = set[i + 2..].find(":]") {
+                let name = &set[i + 2..i + 2 + end_rel];
+                let class: Vec<u8> = match name {
+                    "alnum" => (0u16..=255).filter(|&v| (v as u8).is_ascii_alphanumeric()).map(|v| v as u8).collect(),
+                    "alpha" => (0u16..=255).filter(|&v| (v as u8).is_ascii_alphabetic()).map(|v| v as u8).collect(),
+                    "blank" => alloc::vec![b' ', b'\t'],
+                    "cntrl" => (0u8..=31).chain(core::iter::once(127)).collect(),
+                    "digit" => (b'0'..=b'9').collect(),
+                    "graph" => (33u8..=126).collect(),
+                    "lower" => (b'a'..=b'z').collect(),
+                    "print" => (32u8..=126).collect(),
+                    "punct" => (33u8..=126).filter(|v| !v.is_ascii_alphanumeric()).collect(),
+                    "space" => alloc::vec![b' ', b'\t', b'\n', b'\r', 0x0b, 0x0c],
+                    "upper" => (b'A'..=b'Z').collect(),
+                    "xdigit" => (b'0'..=b'9').chain(b'A'..=b'F').chain(b'a'..=b'f').collect(),
+                    _ => Vec::new(),
+                };
+                if !class.is_empty() {
+                    out.extend(class);
+                    i += end_rel + 4;
+                    continue;
+                }
+            }
+        }
         let c = if b[i] == b'\\' && i + 1 < b.len() {
             i += 1;
-            let ch = match b[i] { b'n'=>b'\n',b't'=>b'\t',b'r'=>b'\r',b'\\'=>b'\\',x=>x };
-            i += 1;
+            let ch = match b[i] {
+                b'n' => { i += 1; b'\n' }, b't' => { i += 1; b'\t' }, b'r' => { i += 1; b'\r' }, b'\\' => { i += 1; b'\\' },
+                b'0'..=b'7' => {
+                    let mut value = 0u16;
+                    let mut count = 0;
+                    while i < b.len() && count < 3 && (b'0'..=b'7').contains(&b[i]) { value = value * 8 + (b[i] - b'0') as u16; i += 1; count += 1; }
+                    value as u8
+                }
+                x => { i += 1; x }
+            };
             ch
         } else { let ch=b[i];i+=1;ch };
         if i + 1 < b.len() && b[i] == b'-' && b[i + 1] >= c {
@@ -1822,10 +1855,19 @@ fn expand_tr_set(set: &str) -> Vec<u8> {
 }
 
 pub fn cmd_tr(rest: &str) {
-    let args=split_args(rest);let mut delete=false;let mut squeeze=false;let mut complement=false;let mut sets=Vec::new();
-    for a in args {if a.starts_with('-')&&a.len()>1&&!a.starts_with("--"){for c in a[1..].chars(){match c{'d'=>delete=true,'s'=>squeeze=true,'c'|'C'=>complement=true,_=>{usage("tr",&format!("unsupported option '{}'",a));return;}}}}else{match a.as_str(){"--delete"=>delete=true,"--squeeze-repeats"=>squeeze=true,"--complement"=>complement=true,_ if a.starts_with('-')&&a!="-"=>{usage("tr",&format!("unsupported option '{}'",a));return;},_=>sets.push(a)}}}
+    let args=split_args(rest);let mut delete=false;let mut squeeze=false;let mut complement=false;let mut truncate=false;let mut sets=Vec::new();
+    for a in args {if a.starts_with('-')&&a.len()>1&&!a.starts_with("--"){for c in a[1..].chars(){match c{'d'=>delete=true,'s'=>squeeze=true,'c'|'C'=>complement=true,'t'=>truncate=true,_=>{usage("tr",&format!("unsupported option '{}'",a));return;}}}}else{match a.as_str(){"--delete"=>delete=true,"--squeeze-repeats"=>squeeze=true,"--complement"=>complement=true,"--truncate-set1"=>truncate=true,_ if a.starts_with('-')&&a!="-"=>{usage("tr",&format!("unsupported option '{}'",a));return;},_=>sets.push(a)}}}
     if sets.is_empty()||(!delete&&!squeeze&&sets.len()<2)||sets.len()>2||(sets.len()<2&&!delete&&!squeeze){usage("tr","usage: tr [-cds] SET1 [SET2]");return;}
-    let set1=expand_tr_set(&sets[0]);let set2=sets.get(1).map(|s|expand_tr_set(s)).unwrap_or_default();
+    let mut set1=expand_tr_set(&sets[0]);let set2=sets.get(1).map(|s|expand_tr_set(s)).unwrap_or_default();
+    if truncate && !set2.is_empty() {
+        if complement {
+            let excluded = set1.clone();
+            set1 = (0u16..=255).map(|v| v as u8).filter(|b| !excluded.contains(b)).take(set2.len()).collect();
+            complement = false;
+        } else {
+            set1.truncate(set2.len());
+        }
+    }
     let Some(input)=read_file("tr","-") else{return;};let mut out=Vec::with_capacity(input.len());let mut last=None;
     for b in input {let in_set=set1.contains(&b);let selected=if complement{!in_set}else{in_set};if delete&&selected{continue;}let mapped=if !delete&&selected&&!set2.is_empty(){let pos=set1.iter().position(|x|*x==b);if complement&&pos.is_none(){*set2.last().unwrap()}else{set2[pos.unwrap_or(0).min(set2.len()-1)]}}else{b};
         let squeeze_target=if !squeeze{false}else if delete{set2.contains(&b)}else if set2.is_empty(){selected}else{set2.contains(&mapped)};
