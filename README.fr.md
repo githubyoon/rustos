@@ -345,11 +345,13 @@ implémentations coreutils.
 `sha256sum`, `sha384sum`, `sha512sum`, `shred`, `shuf`, `sleep`, `sort`,
 `split`, `stat`, `stdbuf`, `stty`, `sum`, `sync`, `tac`, `tail`, `tee`,
 `test`, `time`, `timeout`, `touch`, `tr`, `true`, `truncate`, `tsort`,
-`tty`, `uname`, `unexpand`, `uniq`, `unlink`, `uptime`, `users`, `vdir`,
+`tty`, `uname`, `unexpand`, `uniq`, `unlink`, `uptime`, `useradd`, `users`, `vdir`,
 `wc`, `who`, `whoami`, `yes`.
 ```
 
-Les 111 noms de commandes de GNU coreutils sont implémentés en code Rust `no_std` intégré sous `src/coreutils/` (RustOS n\'a pas de binaires de processus séparés). Les entrées de répertoire RSFS stockent les bits de permission et les IDs propriétaire/groupe de style Unix, donc `ls -l`, `stat`, `chmod`, `chown` et `chgrp` fonctionnent. Les commandes nécessitant des fonctionnalités indisponibles en bare metal (liens symboliques, nœuds de périphérique, contrôle de processus, contextes SELinux) acceptent la syntaxe d\'options GNU et signalent `Operation not supported`.
+Les commandes compatibles avec GNU coreutils sont intégrées au noyau Rust `no_std` sous `src/coreutils/`. La compatibilité varie selon les commandes et leurs options. Les fonctions absentes de l\'environnement bare metal, comme le contrôle des processus, les liens symboliques, les fichiers spéciaux et les contextes SELinux, ne sont pas disponibles.
+
+Au premier démarrage avec un volume RSFS vierge, un écran permet de définir le mot de passe root et de créer le premier compte. Les comptes et les empreintes de mots de passe salées sont enregistrés dans `/etc/passwd`. Le système démarre dans la session root. Ajoutez un compte avec `useradd [-m] [-u UID] [-g GID] NAME`; `-m` crée `/home/NAME`. Les UID/GID des comptes et fichiers sont persistants, mais le changement d\'utilisateur et l\'application des permissions entre utilisateurs ne sont pas encore implémentés.
 
 `grep` prend en charge les expressions régulières de base (`.`, `*`, `^`, `$`) et des
 options courantes comme `-i`, `-v`, `-n`, `-c`, `-l`, `-F`, `-x` et `-w`. `tr` prend en

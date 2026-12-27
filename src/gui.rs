@@ -8,6 +8,7 @@
 //! existing pixels, so updates do not flash blank frames.
 
 use core::sync::atomic::Ordering;
+use alloc::string::String;
 
 use crate::apps::{
     self, FilesState, MonitorState, PaintAction, PaintState, SnakeState, APP_H, APP_W,
@@ -996,6 +997,69 @@ pub fn init() {
     gui.paint(&mut f);
     let (vx, vy, vw, vh) = gui.viewport();
     f.console_viewport(vx, vy, vw, vh);
+}
+
+fn draw_first_boot(fields: &[String], active: usize, message: &str) {
+    let (sw, sh) = fb::screen_size();
+    let (sw, sh) = (sw as i32, sh as i32);
+    let cw = 620;
+    let ch = 520;
+    let x = (sw - cw) / 2;
+    let y = (sh - ch) / 2;
+    let mut f = fb::frame();
+    f.rect(0, 0, sw, sh, 0x07111D);
+    f.rect(x + 8, y + 10, cw, ch, 0x03070C);
+    f.rect(x, y, cw, ch, 0x111E2B);
+    f.rect(x, y, cw, 58, 0x1D344A);
+    f.text(x + 24, y + 20, "RustOS first-time setup", 0xEAF5FF);
+    f.text(x + 30, y + 82, "Create the root password and your first user account.", 0xAFC2D5);
+    f.text(x + 30, y + 112, "The first desktop session will run as root.", 0xAFC2D5);
+    let labels = ["Root password", "Confirm root password", "First username", "User password", "Confirm user password"];
+    for (i, label) in labels.iter().enumerate() {
+        let fy = y + 158 + i as i32 * 58;
+        f.text(x + 30, fy, label, if i == active { 0x65C8FF } else { 0xD0DCE8 });
+        f.rect(x + 28, fy + 18, cw - 56, 30, if i == active { 0x19344A } else { 0x172633 });
+        let shown = if matches!(i, 0 | 1 | 3 | 4) { "*".repeat(fields[i].len()) } else { fields[i].clone() };
+        f.text(x + 40, fy + 25, &shown, 0xF4F8FC);
+    }
+    f.text(x + 30, y + 458, "Use Tab or Enter to move. Press Enter on the last field to finish.", 0x8FA5BA);
+    if !message.is_empty() { f.text(x + 30, y + 484, message, 0xFF8C9B); }
+    drop(f);
+    let _ = fb::present_if_dirty();
+}
+
+/// Run the first-boot account wizard before the normal shell starts.
+pub fn first_boot_setup() {
+    let mut fields = alloc::vec![String::new(), String::new(), String::new(), String::new(), String::new()];
+    let mut active = 0usize;
+    let mut message = String::new();
+    draw_first_boot(&fields, active, &message);
+    crate::kprintln!("RustOS first-boot setup: enter root password, then initial username and password.");
+    loop {
+        let key = keyboard::pop().or_else(crate::serial::try_read);
+        if let Some(c) = key {
+            message.clear();
+            if c == b'\t' { active = (active + 1) % fields.len(); }
+            else if c == b'\n' || c == b'\r' {
+                if fields[active].is_empty() { message.push_str("This field cannot be empty."); }
+                else if active + 1 < fields.len() { active += 1; }
+                else if fields[0] != fields[1] { active = 1; message.push_str("Root passwords do not match."); }
+                else if fields[3] != fields[4] { active = 4; message.push_str("User passwords do not match."); }
+                else {
+                    match crate::users::initialize(&fields[0], &fields[2], &fields[3]) {
+                        Ok(()) => {
+                            crate::kprintln!("Initial accounts created. Starting the root session.");
+                            return;
+                        }
+                        Err(e) => { message.push_str(e); }
+                    }
+                }
+            } else if c == 8 || c == 127 { fields[active].pop(); }
+            else if (0x20..0x7f).contains(&c) && fields[active].len() < 32 { fields[active].push(c as char); }
+            draw_first_boot(&fields, active, &message);
+        }
+        cpu_int::enable_and_hlt();
+    }
 }
 
 /// Main desktop event loop: routes keyboard/serial input, updates apps and

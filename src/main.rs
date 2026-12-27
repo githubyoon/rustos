@@ -41,6 +41,7 @@ mod shell;
 mod svga;
 mod vbe;
 mod vmmouse;
+mod users;
 
 use core::sync::atomic::{AtomicUsize, Ordering};
 use uefi::boot::{self, MemoryType};
@@ -308,6 +309,9 @@ fn main() -> Status {
     );
     // 5. Mount the RustOS filesystem (auto-formats a blank RSFS partition).
     rsfs::init();
+    if !users::initialized() {
+        gui::first_boot_setup();
+    }
     match rsfs::stats() {
         Ok(s) => kprintln!(
             "  [ok] RSFS mounted: {} KiB, {} file(s), {} KiB free",

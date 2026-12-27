@@ -303,11 +303,13 @@ GUI에서도 키보드(PS/2)와 시리얼 입력은 모두 같은 셸로 들어�
 `sha256sum`, `sha384sum`, `sha512sum`, `shred`, `shuf`, `sleep`, `sort`,
 `split`, `stat`, `stdbuf`, `stty`, `sum`, `sync`, `tac`, `tail`, `tee`,
 `test`, `time`, `timeout`, `touch`, `tr`, `true`, `truncate`, `tsort`,
-`tty`, `uname`, `unexpand`, `uniq`, `unlink`, `uptime`, `users`, `vdir`,
+`tty`, `uname`, `unexpand`, `uniq`, `unlink`, `uptime`, `useradd`, `users`, `vdir`,
 `wc`, `who`, `whoami`, `yes`.
 ```
 
-111개 GNU coreutils 명령 이름이 모두 `src/coreutils/` 아래 `no_std` Rust 내장 구현으로 제공됩니다(RustOS에는 별도 프로세스 바이너리가 없습니다). RSFS 디렉터리 엔트리에 Unix 스타일 권한 비트와 소유자/그룹 ID를 저장하므로 `ls -l`, `stat`, `chmod`, `chown`, `chgrp`가 동작합니다. 심볼릭 링크, 장치 노드, 프로세스 제어, SELinux 컨텍스트처럼 베어메탈에서 제공할 수 없는 기능이 필요한 명령은 GNU 옵션 구문을 받아들이고 `Operation not supported`를 보고합니다.
+GNU coreutils 호환 명령은 `src/coreutils/` 아래 `no_std` Rust 커널 내장 기능으로 제공됩니다. 명령과 옵션에 따라 호환 범위가 다르며, 프로세스 제어·심볼릭 링크·장치 노드·SELinux 컨텍스트처럼 현재 베어메탈 환경에서 제공하지 않는 기능은 지원되지 않습니다.
+
+RSFS가 비어 있는 상태로 처음 부팅하면 root 비밀번호와 첫 사용자 계정을 설정하는 화면이 표시됩니다. 계정과 salted 비밀번호 해시는 `/etc/passwd`에 저장됩니다. 시스템은 root 세션으로 시작하며 `useradd [-m] [-u UID] [-g GID] 이름`으로 계정을 추가할 수 있습니다. `-m`은 `/home/이름`을 만듭니다. 계정 및 파일의 UID/GID는 저장되지만 사용자 전환과 사용자 간 권한 강제는 아직 구현되지 않았습니다.
 
 `grep` supports basic regular expressions (`.`, `*`, `^`, `$`) and common options
 such as `-i`, `-v`, `-n`, `-c`, `-l`, `-F`, `-x`, and `-w`. `tr` supports byte

@@ -294,11 +294,13 @@ GTK ウィンドウサイズとゲストフレームバッファが 1:1 ピク�
 `sha256sum`, `sha384sum`, `sha512sum`, `shred`, `shuf`, `sleep`, `sort`,
 `split`, `stat`, `stdbuf`, `stty`, `sum`, `sync`, `tac`, `tail`, `tee`,
 `test`, `time`, `timeout`, `touch`, `tr`, `true`, `truncate`, `tsort`,
-`tty`, `uname`, `unexpand`, `uniq`, `unlink`, `uptime`, `users`, `vdir`,
+`tty`, `uname`, `unexpand`, `uniq`, `unlink`, `uptime`, `useradd`, `users`, `vdir`,
 `wc`, `who`, `whoami`, `yes`.
 ```
 
-111 個の GNU coreutils コマンド名すべてが `src/coreutils/` 配下の `no_std` Rust 組み込み実装として提供されます (RustOS には個別のプロセスバイナリはありません)。RSFS のディレクトリエントリに Unix 形式のパーミッションビットと所有者/グループ ID を保存するため、`ls -l`, `stat`, `chmod`, `chown`, `chgrp` が動作します。シンボリックリンク、デバイスノード、プロセス制御、SELinux コンテキストなどベアメタルで利用できない機能を必要とするコマンドは、GNU のオプション構文を受け付けて `Operation not supported` を報告します。
+GNU coreutils 互換コマンドは `src/coreutils/` 配下の `no_std` Rust カーネル組み込み機能として提供されます。互換範囲はコマンドやオプションによって異なり、プロセス制御、シンボリックリンク、デバイスノード、SELinux コンテキストなど現在のベアメタル環境にない機能は利用できません。
+
+RSFS が空の状態で初回起動すると、root パスワードと最初のユーザーを設定する画面が表示されます。アカウントとソルト付きパスワードハッシュは `/etc/passwd` に保存されます。システムは root セッションで起動します。`useradd [-m] [-u UID] [-g GID] NAME` でユーザーを追加でき、`-m` は `/home/NAME` を作成します。アカウントとファイルの UID/GID は保存されますが、ユーザー切り替えとユーザー間の権限強制は未実装です。
 
 `grep` は基本正規表現 (`.`, `*`, `^`, `$`) と `-i`, `-v`, `-n`, `-c`, `-l`, `-F`, `-x`,
 `-w` などの一般的なオプションに対応します。`tr` はバイト範囲、変換、削除、重複圧縮に対応し、

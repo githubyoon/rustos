@@ -134,6 +134,7 @@ pub const COMMAND_NAMES: &[&str] = &[
     "uniq",
     "unlink",
     "uptime",
+    "useradd",
     "users",
     "vdir",
     "wc",
@@ -168,7 +169,7 @@ pub fn dispatch(cmd: &str, rest: &str) -> bool {
         "false" => {}
         "fold" => text::cmd_fold(rest),
         "grep" => text::cmd_grep(rest),
-        "groups" => kprintln!("root"),
+        "groups" => cmd_groups(rest),
         "head" => text::cmd_head(rest),
         "hostid" => kprintln!("00000000"),
         "hostname" => kprintln!("rustos"),
@@ -222,7 +223,8 @@ pub fn dispatch(cmd: &str, rest: &str) -> bool {
         "uniq" => text::cmd_uniq(rest),
         "unlink" => fs::cmd_unlink(rest),
         "uptime" => cmd_uptime(rest),
-        "users" => kprintln!("root"),
+        "useradd" => cmd_useradd(rest),
+        "users" => kprintln!("{}", crate::users::current_name()),
         "wc" => text::cmd_wc(rest),
         "who" => {
             let t = crate::rtc::now();
@@ -231,7 +233,7 @@ pub fn dispatch(cmd: &str, rest: &str) -> bool {
                 .unwrap_or_else(|| "1970-01-01 00:00".to_string());
             kprintln!("root     tty0         {} (rustos)", ts);
         }
-        "whoami" => kprintln!("root"),
+        "whoami" => kprintln!("{}", crate::users::current_name()),
         "dir" => fs::cmd_ls(&format!("-C {}", rest)),
         "vdir" => fs::cmd_ls(&format!("-l {}", rest)),
         "arch" => extra::cmd_arch(rest),
@@ -1683,6 +1685,7 @@ fn cmd_id(rest: &str) -> () {
     let mut only_g = false;
     let mut only_groups = false;
     let mut name = false;
+    let mut target: Option<String> = None;
     for a in &args {
         match a.as_str() {
             "-u" => only_u = true,
@@ -1693,23 +1696,78 @@ fn cmd_id(rest: &str) -> () {
             "-gn" | "-ng" => { only_g = true; name = true; }
             "-Gn" | "-nG" => { only_groups = true; name = true; }
             "-a" => { only_u = false; only_g = false; only_groups = false; }
-            _ => {
-                usage("id", &format!("extra operand '{}'", a));
-                return;
-            }
+            _ if !a.starts_with('-') && target.is_none() => target = Some(a.clone()),
+            _ => { usage("id", &format!("extra operand '{}'", a)); return; }
         }
     }
-    let _ = name;
-    if only_u {
-        kprintln!("0");
-    } else if only_g {
-        kprintln!("0");
-    } else if only_groups {
-        kprintln!("0");
+    let account = if let Some(user) = target {
+        match crate::users::account_by_name(&user) {
+            Some(a) => a,
+            None => { kprintln!("id: '{}': no such user", user); return; }
+        }
     } else {
-        kprintln!("uid=0(root) gid=0(root) groups=0(root)");
+        crate::users::account_by_uid(crate::users::current_uid()).unwrap_or(crate::users::Account {
+            name: "root".to_string(), uid: 0, gid: 0, salt: 0, password_hash: String::new()
+        })
+    };
+    if only_u {
+        if name { kprintln!("{}", account.name); } else { kprintln!("{}", account.uid); }
+    } else if only_g {
+        if name { kprintln!("{}", crate::users::account_by_uid(account.gid).map(|a| a.name).unwrap_or_else(|| format!("{}", account.gid))); }
+        else { kprintln!("{}", account.gid); }
+    } else if only_groups {
+        if name { kprintln!("{}", crate::users::account_by_uid(account.gid).map(|a| a.name).unwrap_or_else(|| format!("{}", account.gid))); }
+        else { kprintln!("{}", account.gid); }
+    } else {
+        let group = crate::users::account_by_uid(account.gid).map(|a| a.name).unwrap_or_else(|| format!("{}", account.gid));
+        kprintln!("uid={}({}) gid={}({}) groups={}({})", account.uid, account.name, account.gid, group, account.gid, group);
     }
 }
+
+fn cmd_groups(rest: &str) {
+    let args = split_args(rest);
+    if args.len() > 1 { usage("groups", "too many arguments"); return; }
+    let account = if let Some(name) = args.first() {
+        match crate::users::account_by_name(name) { Some(a) => a, None => { kprintln!("groups: '{}': no such user", name); return; } }
+    } else {
+        match crate::users::account_by_uid(crate::users::current_uid()) { Some(a) => a, None => { kprintln!("root"); return; } }
+    };
+    if account.gid == account.uid { kprintln!("{}", account.name); }
+    else { kprintln!("{}", account.gid); }
+}
+
+fn cmd_useradd(rest: &str) {
+    let args = split_args(rest);
+    let mut uid = None;
+    let mut gid = None;
+    let mut create_home = false;
+    let mut name = None;
+    let mut i = 0usize;
+    while i < args.len() {
+        let a = &args[i];
+        if a == "--help" { kprintln!("Usage: useradd [-m] [-u UID] [-g GID] USER"); return; }
+        if a == "-m" || a == "--create-home" { create_home = true; }
+        else if a == "-M" || a == "--no-create-home" { create_home = false; }
+        else if a == "-u" || a == "--uid" || a == "-g" || a == "--gid" {
+            i += 1;
+            if i >= args.len() { usage("useradd", "option requires an argument"); return; }
+            let Ok(id) = args[i].parse::<u32>() else { kprintln!("useradd: invalid ID: '{}'", args[i]); return; };
+            if a == "-u" || a == "--uid" { uid = Some(id); } else { gid = Some(id); }
+        } else if let Some(v) = a.strip_prefix("--uid=") { uid = v.parse().ok(); }
+        else if let Some(v) = a.strip_prefix("--gid=") { gid = v.parse().ok(); }
+        else if a.starts_with('-') { usage("useradd", &format!("invalid option '{}'", a)); return; }
+        else if name.is_none() { name = Some(a.clone()); }
+        else { usage("useradd", &format!("extra operand '{}'", a)); return; }
+        i += 1;
+    }
+    let Some(name) = name else { usage("useradd", "missing username"); return; };
+    match crate::users::add(&name, uid, gid, create_home) {
+        Ok(a) => kprintln!("useradd: added user '{}' (uid={}, gid={}){}", a.name, a.uid, a.gid, if create_home { format!(" with home /home/{}", a.name) } else { String::new() }),
+        Err(e) => kprintln!("useradd: {}", e),
+    }
+}
+
+pub fn password_digest(data: &[u8]) -> [u8; 32] { hash::sha256(data) }
 
 fn cmd_nproc(rest: &str) -> () {
     for a in split_args(rest) {

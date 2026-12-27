@@ -338,11 +338,13 @@ coreutils implementations.
 `sha256sum`, `sha384sum`, `sha512sum`, `shred`, `shuf`, `sleep`, `sort`,
 `split`, `stat`, `stdbuf`, `stty`, `sum`, `sync`, `tac`, `tail`, `tee`,
 `test`, `time`, `timeout`, `touch`, `tr`, `true`, `truncate`, `tsort`,
-`tty`, `uname`, `unexpand`, `uniq`, `unlink`, `uptime`, `users`, `vdir`,
+`tty`, `uname`, `unexpand`, `uniq`, `unlink`, `uptime`, `useradd`, `users`, `vdir`,
 `wc`, `who`, `whoami`, `yes`.
 ```
 
-All 111 GNU coreutils command names are implemented as built-in `no_std` Rust code under `src/coreutils/` (RustOS has no separate process binaries). RSFS directory entries store Unix-style permission bits and owner/group IDs, so `ls -l`, `stat`, `chmod`, `chown`, and `chgrp` work. Commands that need facilities unavailable on bare metal (symbolic links, device nodes, process control, SELinux contexts) accept GNU option syntax and report `Operation not supported`.
+GNU coreutils-compatible commands are built into the `no_std` Rust kernel under `src/coreutils/`; compatibility varies by command and options requiring unavailable facilities (process control, symbolic links, device nodes, SELinux contexts) are not available.
+
+On the first boot with a blank RSFS volume, a setup screen asks for a root password and creates the first user account. Account records and salted password hashes are stored in `/etc/passwd`. The system starts in the root session. Add accounts with `useradd [-m] [-u UID] [-g GID] NAME`; `-m` creates `/home/NAME`. Account and file UID/GID metadata are persisted, while switching users and permission enforcement between users are not implemented yet.
 
 `grep` supports basic regular expressions (`.`, `*`, `^`, `$`) and common
 options such as `-i`, `-v`, `-n`, `-c`, `-l`, `-F`, `-x`, and `-w`. `tr`

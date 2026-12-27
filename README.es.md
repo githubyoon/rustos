@@ -341,11 +341,13 @@ implementaciones de coreutils.
 `sha256sum`, `sha384sum`, `sha512sum`, `shred`, `shuf`, `sleep`, `sort`,
 `split`, `stat`, `stdbuf`, `stty`, `sum`, `sync`, `tac`, `tail`, `tee`,
 `test`, `time`, `timeout`, `touch`, `tr`, `true`, `truncate`, `tsort`,
-`tty`, `uname`, `unexpand`, `uniq`, `unlink`, `uptime`, `users`, `vdir`,
+`tty`, `uname`, `unexpand`, `uniq`, `unlink`, `uptime`, `useradd`, `users`, `vdir`,
 `wc`, `who`, `whoami`, `yes`.
 ```
 
-Los 111 nombres de comandos de GNU coreutils están implementados como código Rust `no_std` integrado en `src/coreutils/` (RustOS no tiene binarios de proceso separados). Las entradas de directorio de RSFS almacenan bits de permisos y IDs de propietario/grupo al estilo Unix, por lo que `ls -l`, `stat`, `chmod`, `chown` y `chgrp` funcionan. Los comandos que necesitan funciones no disponibles en bare metal (enlaces simbólicos, nodos de dispositivo, control de procesos, contextos SELinux) aceptan la sintaxis de opciones de GNU e informan `Operation not supported`.
+Los comandos compatibles con GNU coreutils están integrados en el kernel Rust `no_std` bajo `src/coreutils/`. La compatibilidad depende del comando y de sus opciones; no están disponibles las funciones que el entorno bare metal aún no ofrece, como control de procesos, enlaces simbólicos, nodos de dispositivo y contextos SELinux.
+
+En el primer arranque con un volumen RSFS vacío aparece una pantalla para definir la contraseña de root y crear la primera cuenta. Las cuentas y los hashes de contraseña con sal se guardan en `/etc/passwd`. El sistema inicia la sesión como root. Añada cuentas con `useradd [-m] [-u UID] [-g GID] NAME`; `-m` crea `/home/NAME`. Se guardan los UID/GID de cuentas y archivos, pero todavía no se implementan el cambio de usuario ni la aplicación de permisos entre usuarios.
 
 `grep` admite expresiones regulares básicas (`.`, `*`, `^`, `$`) y opciones comunes como
 `-i`, `-v`, `-n`, `-c`, `-l`, `-F`, `-x` y `-w`. `tr` admite rangos de bytes,

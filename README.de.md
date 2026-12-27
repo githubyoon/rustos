@@ -333,11 +333,13 @@ gleichem Namen — `cat`, `cp`, `date`, `df`, `echo`, `ls`, `mkdir`, `mv`, `pwd`
 `sha256sum`, `sha384sum`, `sha512sum`, `shred`, `shuf`, `sleep`, `sort`,
 `split`, `stat`, `stdbuf`, `stty`, `sum`, `sync`, `tac`, `tail`, `tee`,
 `test`, `time`, `timeout`, `touch`, `tr`, `true`, `truncate`, `tsort`,
-`tty`, `uname`, `unexpand`, `uniq`, `unlink`, `uptime`, `users`, `vdir`,
+`tty`, `uname`, `unexpand`, `uniq`, `unlink`, `uptime`, `useradd`, `users`, `vdir`,
 `wc`, `who`, `whoami`, `yes`.
 ```
 
-Alle 111 GNU-coreutils-Befehlsnamen sind als integrierte `no_std`-Rust-Implementierung unter `src/coreutils/` enthalten (RustOS besitzt keine separaten Prozess-Binärdateien). RSFS-Verzeichniseinträge speichern Unix-artige Berechtigungsbits sowie Besitzer-/Gruppen-IDs, daher funktionieren `ls -l`, `stat`, `chmod`, `chown` und `chgrp`. Befehle, die auf Bare Metal nicht verfügbare Einrichtungen benötigen (symbolische Links, Geräteknoten, Prozesssteuerung, SELinux-Kontexte), akzeptieren die GNU-Optionssyntax und melden `Operation not supported`.
+GNU-coreutils-kompatible Befehle sind als integrierter `no_std`-Rust-Kernelcode unter `src/coreutils/` enthalten. Der Kompatibilitätsumfang unterscheidet sich je nach Befehl und Option. Funktionen, die die Bare-Metal-Umgebung nicht bereitstellt, etwa Prozesssteuerung, symbolische Links, Gerätedateien und SELinux-Kontexte, sind nicht verfügbar.
+
+Beim ersten Start mit einem leeren RSFS-Datenträger erscheint eine Einrichtung für das root-Passwort und das erste Benutzerkonto. Konten und gesalzene Passwort-Hashes werden in `/etc/passwd` gespeichert. Das System startet in der root-Sitzung. Weitere Konten lassen sich mit `useradd [-m] [-u UID] [-g GID] NAME` anlegen; `-m` erstellt `/home/NAME`. Konto- und Datei-UID/GID bleiben gespeichert, aber Benutzerwechsel und die Durchsetzung von Berechtigungen zwischen Benutzern sind noch nicht implementiert.
 
 `grep` unterstützt grundlegende reguläre Ausdrücke (`.`, `*`, `^`, `$`) und gängige
 Optionen wie `-i`, `-v`, `-n`, `-c`, `-l`, `-F`, `-x` und `-w`. `tr` unterstützt
