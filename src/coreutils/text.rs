@@ -1923,11 +1923,80 @@ pub fn cmd_join(rest: &str) {
 }
 
 pub fn cmd_split(rest: &str) {
-    let args=split_args(rest);let mut lines=Some(1000usize);let mut bytes=None;let mut width=2usize;let mut numeric=false;let mut operands=Vec::new();let mut i=0;
-    while i<args.len(){let a=&args[i];if a=="-l"||a=="--lines"||a=="-b"||a=="--bytes"||a=="-a"||a=="--suffix-length"{i+=1;if i>=args.len(){usage("split","option requires an argument");return;}let n=args[i].parse::<usize>().unwrap_or(0);if a=="-l"||a=="--lines"{lines=Some(n);bytes=None;}else if a=="-b"||a=="--bytes"{bytes=Some(parse_size(&args[i]).and_then(|v|usize::try_from(v).ok()).unwrap_or(0));lines=None;}else{width=n;}}else if a=="-d"||a=="--numeric-suffixes"{numeric=true;}else if let Some(v)=a.strip_prefix("--lines="){lines=Some(v.parse().unwrap_or(0));bytes=None;}else if let Some(v)=a.strip_prefix("--bytes="){bytes=Some(parse_size(v).and_then(|n|usize::try_from(n).ok()).unwrap_or(0));lines=None;}else if let Some(v)=a.strip_prefix("--suffix-length="){width=v.parse().unwrap_or(0);}else if a.starts_with('-')&&a!="-"{usage("split",&format!("invalid option '{}'",a));return;}else{operands.push(a.clone());}i+=1;}
-    if operands.is_empty()||operands.len()>2||width==0||lines==Some(0)||bytes==Some(0){usage("split","usage: split [-l LINES|-b SIZE] [-a WIDTH] [-d] FILE [PREFIX]");return;}
-    let Some(data)=read_file("split",&operands[0])else{return;};let prefix=operands.get(1).map(|s|s.as_str()).unwrap_or("x");let chunks:Vec<&[u8]>=if let Some(size)=bytes{data.chunks(size).collect()}else{let count=lines.unwrap_or(1000);let mut out=Vec::new();let ranges=line_ranges(&data);for chunk in ranges.chunks(count){if let (Some((s,_)),Some((_,e)))=(chunk.first(),chunk.last()){out.push(&data[*s..*e]);}}out};
-    let radix=if numeric{10usize}else{26usize};for (idx,chunk) in chunks.iter().enumerate(){let mut n=idx;let mut suffix=alloc::vec![if numeric{b'0'}else{b'a'};width];for pos in (0..width).rev(){suffix[pos]=if numeric{b'0'+(n%radix) as u8}else{b'a'+(n%radix) as u8};n/=radix;}if n>0{usage("split","too many output files for suffix width");return;}let name=alloc::format!("{}{}",prefix,core::str::from_utf8(&suffix).unwrap_or(""));if !write_file("split",&name,chunk){return;}}
+    let args = split_args(rest);
+    let mut lines = Some(1000usize);
+    let mut bytes = None;
+    let mut line_bytes = None;
+    let mut width = 2usize;
+    let mut numeric = false;
+    let mut hex = false;
+    let mut numeric_start = 0usize;
+    let mut additional = String::new();
+    let mut operands: Vec<String> = Vec::new();
+    let mut i = 0usize;
+    while i < args.len() {
+        let a = &args[i];
+        if a == "-l" || a == "--lines" || a == "-b" || a == "--bytes" || a == "-C" || a == "--line-bytes" || a == "-a" || a == "--suffix-length" || a == "--additional-suffix" {
+            i += 1;
+            if i >= args.len() { usage("split", "option requires an argument"); return; }
+            if a == "--additional-suffix" { additional = args[i].clone(); }
+            else if a == "-a" || a == "--suffix-length" { width = args[i].parse().unwrap_or(0); }
+            else if a == "-l" || a == "--lines" { lines = Some(args[i].parse().unwrap_or(0)); bytes = None; line_bytes = None; }
+            else if a == "-C" || a == "--line-bytes" { line_bytes = parse_size(&args[i]).and_then(|v| usize::try_from(v).ok()); lines = None; bytes = None; }
+            else { bytes = parse_size(&args[i]).and_then(|v| usize::try_from(v).ok()); lines = None; line_bytes = None; }
+        } else if a == "-d" || a == "--numeric-suffixes" { numeric = true; hex = false; }
+        else if let Some(v) = a.strip_prefix("--numeric-suffixes=") { numeric = true; numeric_start = v.parse().unwrap_or(usize::MAX); }
+        else if a == "-x" || a == "--hex-suffixes" { hex = true; numeric = false; }
+        else if let Some(v) = a.strip_prefix("--hex-suffixes=") { hex = true; numeric = false; numeric_start = usize::from_str_radix(v, 16).unwrap_or(usize::MAX); }
+        else if let Some(v) = a.strip_prefix("--lines=") { lines = Some(v.parse().unwrap_or(0)); bytes = None; line_bytes = None; }
+        else if let Some(v) = a.strip_prefix("--bytes=") { bytes = parse_size(v).and_then(|n| usize::try_from(n).ok()); lines = None; line_bytes = None; }
+        else if let Some(v) = a.strip_prefix("--line-bytes=") { line_bytes = parse_size(v).and_then(|n| usize::try_from(n).ok()); lines = None; bytes = None; }
+        else if let Some(v) = a.strip_prefix("--suffix-length=") { width = v.parse().unwrap_or(0); }
+        else if let Some(v) = a.strip_prefix("--additional-suffix=") { additional = v.to_string(); }
+        else if a.starts_with('-') && a != "-" { usage("split", &format!("invalid option '{}'", a)); return; }
+        else { operands.push(a.clone()); }
+        i += 1;
+    }
+    if operands.is_empty() || operands.len() > 2 || width == 0 || lines == Some(0) || bytes == Some(0) || line_bytes == Some(0) {
+        usage("split", "usage: split [-l LINES|-b SIZE|-C SIZE] [-a WIDTH] [-d|-x] FILE [PREFIX]"); return;
+    }
+    let Some(data) = read_file("split", &operands[0]) else { return; };
+    let prefix = operands.get(1).map(|s| s.as_str()).unwrap_or("x");
+    let ranges = line_ranges(&data);
+    let chunks: Vec<&[u8]> = if let Some(size) = bytes {
+        data.chunks(size).collect()
+    } else if let Some(size) = line_bytes {
+        let mut out = Vec::new();
+        let mut start = 0usize;
+        let mut end = 0usize;
+        for &(s, e) in &ranges {
+            if end > start && e - start > size { out.push(&data[start..end]); start = s; }
+            end = e;
+        }
+        if end > start { out.push(&data[start..end]); }
+        out
+    } else {
+        let count = lines.unwrap_or(1000);
+        let mut out = Vec::new();
+        for chunk in ranges.chunks(count) {
+            if let (Some((s, _)), Some((_, e))) = (chunk.first(), chunk.last()) { out.push(&data[*s..*e]); }
+        }
+        out
+    };
+    let radix = if hex { 16usize } else if numeric { 10usize } else { 26usize };
+    for (idx, chunk) in chunks.iter().enumerate() {
+        let value = numeric_start.saturating_add(idx);
+        let mut n = value;
+        let mut suffix = alloc::vec![if numeric { b'0' } else if hex { b'0' } else { b'a' }; width];
+        for pos in (0..width).rev() {
+            let digit = n % radix;
+            suffix[pos] = if numeric { b'0' + digit as u8 } else if hex { b"0123456789abcdef"[digit] } else { b'a' + digit as u8 };
+            n /= radix;
+        }
+        if n > 0 { usage("split", "too many output files for suffix width"); return; }
+        let name = alloc::format!("{}{}{}", prefix, core::str::from_utf8(&suffix).unwrap_or(""), additional);
+        if !write_file("split", &name, chunk) { return; }
+    }
 }
 
 fn print_od_addr(n: usize, radix: u8) {
