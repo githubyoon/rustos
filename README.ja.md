@@ -281,12 +281,24 @@ GTK ウィンドウサイズとゲストフレームバッファが 1:1 ピク�
 重なる `cat`, `cp`, `date`, `df`, `echo`, `ls`, `mkdir`, `mv`, `pwd`, `rm`, `rmdir`,
 `sleep`, `stat`, `touch`, `uptime` は coreutils 実装で実行されます。
 
-`base32`, `base64`, `basename`, `cksum`, `comm`, `cut`, `dirname`, `du`, `expand`, `expr`,
-`factor`, `false`, `head`, `hostid`, `hostname`, `id`, `logname`, `md5sum`, `mktemp`, `nl`,
-`nproc`, `od`, `paste`, `printf`, `realpath`, `seq`, `sha1sum`, `sha256sum`, `shuf`, `sort`,
-`sync`, `tac`, `tail`, `time`, `truncate`, `true`, `uname`, `unexpand`, `uniq`, `unlink`,
-`users`, `wc`, `who`, `whoami`, `grep`, `tr`, `tee`, `env`, `printenv`, `groups`, `tty`,
-`test`/`[`, `dir`, `vdir`, `fold`, `cmp`, `join`, `split`, `dd`.
+```text
+`[`, `arch`, `b2sum`, `base32`, `base64`, `basename`, `basenc`, `cat`,
+`chcon`, `chgrp`, `chmod`, `chown`, `chroot`, `cksum`, `cmp`, `comm`, `cp`,
+`csplit`, `cut`, `date`, `dd`, `df`, `dir`, `dircolors`, `dirname`, `du`,
+`echo`, `env`, `expand`, `expr`, `factor`, `false`, `fmt`, `fold`, `grep`,
+`groups`, `head`, `hostid`, `hostname`, `id`, `install`, `join`, `kill`,
+`link`, `ln`, `logname`, `ls`, `md5sum`, `mkdir`, `mkfifo`, `mknod`,
+`mktemp`, `mv`, `nice`, `nl`, `nohup`, `nproc`, `numfmt`, `od`, `paste`,
+`pathchk`, `pinky`, `pr`, `printenv`, `printf`, `ptx`, `pwd`, `readlink`,
+`realpath`, `rm`, `rmdir`, `runcon`, `seq`, `sha1sum`, `sha224sum`,
+`sha256sum`, `sha384sum`, `sha512sum`, `shred`, `shuf`, `sleep`, `sort`,
+`split`, `stat`, `stdbuf`, `stty`, `sum`, `sync`, `tac`, `tail`, `tee`,
+`test`, `time`, `timeout`, `touch`, `tr`, `true`, `truncate`, `tsort`,
+`tty`, `uname`, `unexpand`, `uniq`, `unlink`, `uptime`, `users`, `vdir`,
+`wc`, `who`, `whoami`, `yes`.
+```
+
+111 個の GNU coreutils コマンド名すべてが `src/coreutils/` 配下の `no_std` Rust 組み込み実装として提供されます (RustOS には個別のプロセスバイナリはありません)。RSFS のディレクトリエントリに Unix 形式のパーミッションビットと所有者/グループ ID を保存するため、`ls -l`, `stat`, `chmod`, `chown`, `chgrp` が動作します。シンボリックリンク、デバイスノード、プロセス制御、SELinux コンテキストなどベアメタルで利用できない機能を必要とするコマンドは、GNU のオプション構文を受け付けて `Operation not supported` を報告します。
 
 `grep` は基本正規表現 (`.`, `*`, `^`, `$`) と `-i`, `-v`, `-n`, `-c`, `-l`, `-F`, `-x`,
 `-w` などの一般的なオプションに対応します。`tr` はバイト範囲、変換、削除、重複圧縮に対応し、
@@ -329,9 +341,18 @@ src/coreutils/mod.rs  # GNU coreutils 互換内蔵ディスパッチ (date/echo/
 src/coreutils/fs.rs   # ファイル/ディスクコマンド (ls/cp/mv/rm/mkdir/stat/df/du/touch/truncate/...)
 src/coreutils/text.rs # テキストコマンド (cat/head/tail/wc/sort/uniq/cut/paste/grep/tr/od/...)
 src/coreutils/hash.rs # ハッシュ/エンコードコマンド (md5sum/sha1sum/sha256sum/cksum/base32/base64)
+src/coreutils/hashes.rs # extended hashes/encodings (sha224/384/512sum, b2sum, sum, basenc)
+src/coreutils/extra.rs # arch, chmod/chown/chgrp/chcon, install, kill, link/ln, mkfifo/mknod, nice, numfmt, pr/...
+src/coreutils/more.rs  # csplit, fmt, pr, ptx, tsort
 src/allocator.rs      # 2 MiB 静的ヒープ
 scripts/mkimg.py      # GPT + FAT32 ESP + RSFS パーティションイメージ生成 (外部ツール不要)
 scripts/mkvmware.sh   # VMware 用 VMDK + VMX + ブート ISO バンドル生成
 scripts/mkefiiso.py   # FAT16 El Torito EFI ブート ISO 生成 (プラットフォーム ID パッチ)
 build.sh / run.sh / run-gui.sh
 ```
+
+## ライセンス
+
+RustOS はフリーソフトウェアです。Free Software Foundation が発行する GNU General Public License のバージョン 3、または (任意で) それ以降のバージョンの条件に従って再配布および/または改変できます。
+
+全文は [LICENSE](LICENSE) を参照してください (GPL-3.0-or-later)。GNU coreutils 互換コマンドは GNU coreutils (Copyright © Free Software Foundation, Inc.) の動作とアルゴリズムに基づく Rust 実装であり、同じライセンスで配布されます。

@@ -17,6 +17,9 @@ use crate::{kprint, kprintln};
 
 mod fs;
 mod hash;
+mod extra;
+mod hashes;
+mod more;
 mod text;
 
 static PIPE_INPUT: Mutex<Option<Vec<u8>>> = Mutex::new(None);
@@ -26,19 +29,30 @@ pub fn set_pipe_input(data: Option<Vec<u8>>) {
 }
 
 pub const COMMAND_NAMES: &[&str] = &[
+    "[",
+    "arch",
+    "b2sum",
     "base32",
     "base64",
     "basename",
-    "[",
+    "basenc",
     "cat",
+    "chcon",
+    "chgrp",
+    "chmod",
+    "chown",
+    "chroot",
     "cksum",
     "cmp",
     "comm",
     "cp",
+    "csplit",
     "cut",
     "date",
     "dd",
     "df",
+    "dir",
+    "dircolors",
     "dirname",
     "du",
     "echo",
@@ -47,6 +61,7 @@ pub const COMMAND_NAMES: &[&str] = &[
     "expr",
     "factor",
     "false",
+    "fmt",
     "fold",
     "grep",
     "groups",
@@ -54,41 +69,65 @@ pub const COMMAND_NAMES: &[&str] = &[
     "hostid",
     "hostname",
     "id",
+    "install",
+    "join",
+    "kill",
+    "link",
+    "ln",
     "logname",
     "ls",
-    "join",
     "md5sum",
     "mkdir",
+    "mkfifo",
+    "mknod",
     "mktemp",
     "mv",
+    "nice",
     "nl",
+    "nohup",
     "nproc",
+    "numfmt",
     "od",
     "paste",
+    "pathchk",
+    "pinky",
+    "pr",
     "printenv",
     "printf",
+    "ptx",
     "pwd",
+    "readlink",
     "realpath",
     "rm",
     "rmdir",
+    "runcon",
     "seq",
     "sha1sum",
+    "sha224sum",
     "sha256sum",
+    "sha384sum",
+    "sha512sum",
+    "shred",
     "shuf",
-    "split",
     "sleep",
     "sort",
+    "split",
     "stat",
+    "stdbuf",
+    "stty",
+    "sum",
     "sync",
     "tac",
     "tail",
     "tee",
+    "test",
     "time",
+    "timeout",
     "touch",
     "tr",
-    "truncate",
-    "test",
     "true",
+    "truncate",
+    "tsort",
     "tty",
     "uname",
     "unexpand",
@@ -96,11 +135,11 @@ pub const COMMAND_NAMES: &[&str] = &[
     "unlink",
     "uptime",
     "users",
+    "vdir",
     "wc",
     "who",
     "whoami",
-    "dir",
-    "vdir",
+    "yes",
 ];
 
 /// Dispatch a coreutils command.  Returns true when `cmd` is handled.
@@ -108,6 +147,7 @@ pub fn dispatch(cmd: &str, rest: &str) -> bool {
     match cmd {
         "base32" => hash::cmd_base32(rest),
         "base64" => hash::cmd_base64(rest),
+        "basenc" => hashes::cmd_basenc(rest),
         "basename" => fs::cmd_basename(rest),
         "cat" => text::cmd_cat(rest),
         "cksum" => hash::cmd_cksum(rest),
@@ -151,7 +191,12 @@ pub fn dispatch(cmd: &str, rest: &str) -> bool {
         "rmdir" => fs::cmd_rmdir(rest),
         "seq" => cmd_seq(rest),
         "sha1sum" => hash::cmd_sha1sum(rest),
+        "sha224sum" => hashes::cmd_sha224sum(rest),
         "sha256sum" => hash::cmd_sha256sum(rest),
+        "sha384sum" => hashes::cmd_sha384sum(rest),
+        "sha512sum" => hashes::cmd_sha512sum(rest),
+        "b2sum" => hashes::cmd_b2sum(rest),
+        "sum" => hashes::cmd_sum(rest),
         "shuf" => cmd_shuf(rest),
         "sleep" => cmd_sleep(rest),
         "split" => text::cmd_split(rest),
@@ -189,6 +234,36 @@ pub fn dispatch(cmd: &str, rest: &str) -> bool {
         "whoami" => kprintln!("root"),
         "dir" => fs::cmd_ls(&format!("-C {}", rest)),
         "vdir" => fs::cmd_ls(&format!("-l {}", rest)),
+        "arch" => extra::cmd_arch(rest),
+        "chmod" => extra::cmd_chmod(rest),
+        "chown" => extra::cmd_chown(rest),
+        "chgrp" => extra::cmd_chgrp(rest),
+        "chcon" => extra::cmd_chcon(rest),
+        "chroot" => extra::cmd_chroot(rest),
+        "dircolors" => extra::cmd_dircolors(rest),
+        "install" => extra::cmd_install(rest),
+        "kill" => extra::cmd_kill(rest),
+        "link" => extra::cmd_link(rest),
+        "ln" => extra::cmd_ln(rest),
+        "mkfifo" => extra::cmd_mkfifo(rest),
+        "mknod" => extra::cmd_mknod(rest),
+        "nice" => extra::cmd_nice(rest),
+        "nohup" => extra::cmd_nohup(rest),
+        "stdbuf" => extra::cmd_stdbuf(rest),
+        "timeout" => extra::cmd_timeout(rest),
+        "pinky" => extra::cmd_pinky(rest),
+        "readlink" => extra::cmd_readlink(rest),
+        "runcon" => extra::cmd_runcon(rest),
+        "stty" => extra::cmd_stty(rest),
+        "shred" => extra::cmd_shred(rest),
+        "pathchk" => extra::cmd_pathchk(rest),
+        "numfmt" => extra::cmd_numfmt(rest),
+        "yes" => extra::cmd_yes(rest),
+        "csplit" => more::cmd_csplit(rest),
+        "fmt" => more::cmd_fmt(rest),
+        "pr" => more::cmd_pr(rest),
+        "ptx" => more::cmd_ptx(rest),
+        "tsort" => more::cmd_tsort(rest),
         _ => return false,
     }
     true
@@ -460,8 +535,17 @@ pub fn lexical_abs(path: &str) -> Option<String> {
     Some(s)
 }
 
-pub fn mode_string(is_dir: bool) -> &'static str {
-    if is_dir { "drwxr-xr-x" } else { "-rw-r--r--" }
+/// Format Unix-style permission bits as the 10-character `ls -l` string.
+pub fn permission_string(mode: u16, is_dir: bool) -> String {
+    let mut s = String::with_capacity(10);
+    s.push(if is_dir { 'd' } else { '-' });
+    let bits = [(mode >> 6) & 7, (mode >> 3) & 7, mode & 7];
+    for b in bits {
+        s.push(if b & 4 != 0 { 'r' } else { '-' });
+        s.push(if b & 2 != 0 { 'w' } else { '-' });
+        s.push(if b & 1 != 0 { 'x' } else { '-' });
+    }
+    s
 }
 
 pub fn info_time_string(info: &FileInfo) -> String {

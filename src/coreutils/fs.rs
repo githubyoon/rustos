@@ -754,11 +754,15 @@ pub fn cmd_touch(rest: &str) -> () {
 }
 
 fn stat_perms(info: &FileInfo) -> String {
-    mode_string(info.is_dir).to_string()
+    permission_string(info.mode, info.is_dir)
 }
 
 fn stat_raw_mode(info: &FileInfo) -> u32 {
-    if info.is_dir { 0o040755 } else { 0o100644 }
+    (if info.is_dir { 0o040000 } else { 0o100000 }) | (info.mode as u32 & 0o7777)
+}
+
+fn id_name(id: u32) -> String {
+    if id == 0 { "root".to_string() } else { format!("{}", id) }
 }
 
 fn format_stat(fmt: &str, path: &str, info: &FileInfo, blocks: u32) -> String {
@@ -808,9 +812,10 @@ fn format_stat(fmt: &str, path: &str, info: &FileInfo, blocks: u32) -> String {
             'A' => out.push_str(&stat_perms(info)),
             'F' => out.push_str(if info.is_dir { "directory" } else { "regular file" }),
             'h' => out.push('1'),
-            'u' => out.push('0'),
-            'g' => out.push('0'),
-            'U' | 'G' => out.push_str("root"),
+            'u' => { let _ = write!(out, "{}", info.uid); }
+            'g' => { let _ = write!(out, "{}", info.gid); }
+            'U' => out.push_str(&id_name(info.uid)),
+            'G' => out.push_str(&id_name(info.gid)),
             'i' => { let _ = write!(out, "{}", info.id); }
             'd' => out.push('0'),
             'D' => out.push('0'),
@@ -888,8 +893,9 @@ pub fn cmd_stat(rest: &str) -> () {
                 info.size, blocks, if info.is_dir { "directory" } else { "regular file" }
             );
             kprintln!("Device: 0,0\tInode: {}    Links: 1", info.id);
-            kprintln!("Access: (0{:o}/{})  Uid: (    0/    root)   Gid: (    0/    root)",
-                stat_raw_mode(&info) & 0o7777, stat_perms(&info));
+            kprintln!("Access: (0{:o}/{})  Uid: ({:>5}/{:>8})   Gid: ({:>5}/{:>8})",
+                stat_raw_mode(&info) & 0o7777, stat_perms(&info),
+                info.uid, id_name(info.uid), info.gid, id_name(info.gid));
             kprintln!("Modify: {}", format_date(&dt, "%Y-%m-%d %H:%M:%S.000000000 +0000"));
         }
     }
@@ -1355,8 +1361,9 @@ fn ls_print_entry(info: &FileInfo, display: &str, o: &LsOpts) {
         let size = if o.human { human_size(info.size as u64) } else { format!("{}", info.size) };
         let date = format!("{:04}-{:02}-{:02} {:02}:{:02}", info.year, info.month, info.day, info.hour, info.minute);
         kprintln!(
-            "{} 1 root root {:>8} {} {}{}",
-            mode_string(info.is_dir), size, date, display, indicator
+            "{} 1 {} {} {:>8} {} {}{}",
+            permission_string(info.mode, info.is_dir), id_name(info.uid), id_name(info.gid),
+            size, date, display, indicator
         );
     } else {
         if o.inode {
@@ -1512,8 +1519,9 @@ pub fn cmd_ls(rest: &str) -> () {
             if o.inode { kprint!("{:>7} ", info.id); }
             if o.blocks { kprint!("{:>6} ", (info.size + 1023) / 1024); }
             kprintln!(
-                "{} 1 root root {:>8} {} {}{}",
-                mode_string(info.is_dir), size, date, op, indicator
+                "{} 1 {} {} {:>8} {} {}{}",
+                permission_string(info.mode, info.is_dir), id_name(info.uid), id_name(info.gid),
+                size, date, op, indicator
             );
         } else {
             if o.inode { kprint!("{:>7} ", info.id); }

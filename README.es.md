@@ -328,13 +328,24 @@ del shell que comparten nombre — `cat`, `cp`, `date`, `df`, `echo`, `ls`, `mkd
 `pwd`, `rm`, `rmdir`, `sleep`, `stat`, `touch`, `uptime` — se ejecutan mediante las
 implementaciones de coreutils.
 
-`base32`, `base64`, `basename`, `cksum`, `comm`, `cut`, `dirname`, `du`, `expand`,
-`expr`, `factor`, `false`, `head`, `hostid`, `hostname`, `id`, `logname`, `md5sum`,
-`mktemp`, `nl`, `nproc`, `od`, `paste`, `printf`, `realpath`, `seq`, `sha1sum`,
-`sha256sum`, `shuf`, `sort`, `sync`, `tac`, `tail`, `time`, `truncate`, `true`,
-`uname`, `unexpand`, `uniq`, `unlink`, `users`, `wc`, `who`, `whoami`, `grep`, `tr`,
-`tee`, `env`, `printenv`, `groups`, `tty`, `test`/`[`, `dir`, `vdir`, `fold`, `cmp`,
-`join`, `split`, `dd`.
+```text
+`[`, `arch`, `b2sum`, `base32`, `base64`, `basename`, `basenc`, `cat`,
+`chcon`, `chgrp`, `chmod`, `chown`, `chroot`, `cksum`, `cmp`, `comm`, `cp`,
+`csplit`, `cut`, `date`, `dd`, `df`, `dir`, `dircolors`, `dirname`, `du`,
+`echo`, `env`, `expand`, `expr`, `factor`, `false`, `fmt`, `fold`, `grep`,
+`groups`, `head`, `hostid`, `hostname`, `id`, `install`, `join`, `kill`,
+`link`, `ln`, `logname`, `ls`, `md5sum`, `mkdir`, `mkfifo`, `mknod`,
+`mktemp`, `mv`, `nice`, `nl`, `nohup`, `nproc`, `numfmt`, `od`, `paste`,
+`pathchk`, `pinky`, `pr`, `printenv`, `printf`, `ptx`, `pwd`, `readlink`,
+`realpath`, `rm`, `rmdir`, `runcon`, `seq`, `sha1sum`, `sha224sum`,
+`sha256sum`, `sha384sum`, `sha512sum`, `shred`, `shuf`, `sleep`, `sort`,
+`split`, `stat`, `stdbuf`, `stty`, `sum`, `sync`, `tac`, `tail`, `tee`,
+`test`, `time`, `timeout`, `touch`, `tr`, `true`, `truncate`, `tsort`,
+`tty`, `uname`, `unexpand`, `uniq`, `unlink`, `uptime`, `users`, `vdir`,
+`wc`, `who`, `whoami`, `yes`.
+```
+
+Los 111 nombres de comandos de GNU coreutils están implementados como código Rust `no_std` integrado en `src/coreutils/` (RustOS no tiene binarios de proceso separados). Las entradas de directorio de RSFS almacenan bits de permisos y IDs de propietario/grupo al estilo Unix, por lo que `ls -l`, `stat`, `chmod`, `chown` y `chgrp` funcionan. Los comandos que necesitan funciones no disponibles en bare metal (enlaces simbólicos, nodos de dispositivo, control de procesos, contextos SELinux) aceptan la sintaxis de opciones de GNU e informan `Operation not supported`.
 
 `grep` admite expresiones regulares básicas (`.`, `*`, `^`, `$`) y opciones comunes como
 `-i`, `-v`, `-n`, `-c`, `-l`, `-F`, `-x` y `-w`. `tr` admite rangos de bytes,
@@ -379,9 +390,18 @@ src/coreutils/mod.rs  # GNU coreutils-compatible built-in dispatch (date/echo/pr
 src/coreutils/fs.rs   # filesystem/disk commands (ls/cp/mv/rm/mkdir/stat/df/du/touch/truncate/...)
 src/coreutils/text.rs # text commands (cat/head/tail/wc/sort/uniq/cut/paste/grep/tr/od/...)
 src/coreutils/hash.rs # hash/encoding commands (md5sum/sha1sum/sha256sum/cksum/base32/base64)
+src/coreutils/hashes.rs # extended hashes/encodings (sha224/384/512sum, b2sum, sum, basenc)
+src/coreutils/extra.rs # arch, chmod/chown/chgrp/chcon, install, kill, link/ln, mkfifo/mknod, nice, numfmt, ...
+src/coreutils/more.rs  # csplit, fmt, pr, ptx, tsort
 src/allocator.rs      # 2 MiB static heap
 scripts/mkimg.py      # GPT + FAT32 ESP + RSFS partition image generator (no external tools needed)
 scripts/mkvmware.sh   # generate VMware VMDK + VMX + boot ISO bundle
 scripts/mkefiiso.py   # FAT16 El Torito EFI boot ISO generator (patches platform ID)
 build.sh / run.sh / run-gui.sh
 ```
+
+## Licencia
+
+RustOS es software libre: puede redistribuirlo y/o modificarlo bajo los términos de la GNU General Public License publicada por la Free Software Foundation, ya sea la versión 3 de la Licencia o (a su elección) cualquier versión posterior.
+
+Consulte [LICENSE](LICENSE) para el texto completo de GPL-3.0-or-later. Los comandos compatibles con GNU coreutils son implementaciones en Rust basadas en el comportamiento y los algoritmos de GNU coreutils (Copyright © Free Software Foundation, Inc.) y se distribuyen bajo la misma licencia.

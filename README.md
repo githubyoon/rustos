@@ -325,13 +325,24 @@ commands that share names — `cat`, `cp`, `date`, `df`, `echo`, `ls`, `mkdir`,
 `mv`, `pwd`, `rm`, `rmdir`, `sleep`, `stat`, `touch`, `uptime` — run through the
 coreutils implementations.
 
-`base32`, `base64`, `basename`, `cksum`, `comm`, `cut`, `dirname`, `du`,
-`expand`, `expr`, `factor`, `false`, `head`, `hostid`, `hostname`, `id`,
-`logname`, `md5sum`, `mktemp`, `nl`, `nproc`, `od`, `paste`, `printf`,
-`realpath`, `seq`, `sha1sum`, `sha256sum`, `shuf`, `sort`, `sync`, `tac`,
-`tail`, `time`, `truncate`, `true`, `uname`, `unexpand`, `uniq`, `unlink`,
-`users`, `wc`, `who`, `whoami`, `grep`, `tr`, `tee`, `env`, `printenv`, `groups`,
-`tty`, `test`/`[`, `dir`, `vdir`, `fold`, `cmp`, `join`, `split`, `dd`.
+```text
+`[`, `arch`, `b2sum`, `base32`, `base64`, `basename`, `basenc`, `cat`,
+`chcon`, `chgrp`, `chmod`, `chown`, `chroot`, `cksum`, `cmp`, `comm`, `cp`,
+`csplit`, `cut`, `date`, `dd`, `df`, `dir`, `dircolors`, `dirname`, `du`,
+`echo`, `env`, `expand`, `expr`, `factor`, `false`, `fmt`, `fold`, `grep`,
+`groups`, `head`, `hostid`, `hostname`, `id`, `install`, `join`, `kill`,
+`link`, `ln`, `logname`, `ls`, `md5sum`, `mkdir`, `mkfifo`, `mknod`,
+`mktemp`, `mv`, `nice`, `nl`, `nohup`, `nproc`, `numfmt`, `od`, `paste`,
+`pathchk`, `pinky`, `pr`, `printenv`, `printf`, `ptx`, `pwd`, `readlink`,
+`realpath`, `rm`, `rmdir`, `runcon`, `seq`, `sha1sum`, `sha224sum`,
+`sha256sum`, `sha384sum`, `sha512sum`, `shred`, `shuf`, `sleep`, `sort`,
+`split`, `stat`, `stdbuf`, `stty`, `sum`, `sync`, `tac`, `tail`, `tee`,
+`test`, `time`, `timeout`, `touch`, `tr`, `true`, `truncate`, `tsort`,
+`tty`, `uname`, `unexpand`, `uniq`, `unlink`, `uptime`, `users`, `vdir`,
+`wc`, `who`, `whoami`, `yes`.
+```
+
+All 111 GNU coreutils command names are implemented as built-in `no_std` Rust code under `src/coreutils/` (RustOS has no separate process binaries). RSFS directory entries store Unix-style permission bits and owner/group IDs, so `ls -l`, `stat`, `chmod`, `chown`, and `chgrp` work. Commands that need facilities unavailable on bare metal (symbolic links, device nodes, process control, SELinux contexts) accept GNU option syntax and report `Operation not supported`.
 
 `grep` supports basic regular expressions (`.`, `*`, `^`, `$`) and common
 options such as `-i`, `-v`, `-n`, `-c`, `-l`, `-F`, `-x`, and `-w`. `tr`
@@ -376,9 +387,18 @@ src/coreutils/mod.rs  # GNU coreutils-compatible built-in dispatch (date/echo/pr
 src/coreutils/fs.rs   # filesystem/disk commands (ls/cp/mv/rm/mkdir/stat/df/du/touch/truncate/...)
 src/coreutils/text.rs # text commands (cat/head/tail/wc/sort/uniq/cut/paste/grep/tr/od/...)
 src/coreutils/hash.rs # hash/encoding commands (md5sum/sha1sum/sha256sum/cksum/base32/base64)
+src/coreutils/hashes.rs # extended hashes/encodings (sha224/384/512sum, b2sum, sum, basenc)
+src/coreutils/extra.rs # arch, chmod/chown/chgrp/chcon, install, kill, link/ln, mkfifo/mknod, nice, numfmt, pr/...
+src/coreutils/more.rs  # csplit, fmt, pr, ptx, tsort
 src/allocator.rs      # 2 MiB static heap
 scripts/mkimg.py      # GPT + FAT32 ESP + RSFS partition image generator (no external tools needed)
 scripts/mkvmware.sh   # generate VMware VMDK + VMX + boot ISO bundle
 scripts/mkefiiso.py   # FAT16 El Torito EFI boot ISO generator (patches platform ID)
 build.sh / run.sh / run-gui.sh
 ```
+
+## License
+
+RustOS is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version.
+
+See [LICENSE](LICENSE) for the full text of GPL-3.0-or-later. The GNU coreutils-compatible commands are Rust implementations based on the behaviour and algorithms of GNU coreutils (Copyright © Free Software Foundation, Inc.) and are distributed under the same license.

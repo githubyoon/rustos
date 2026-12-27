@@ -270,13 +270,24 @@ Shell 还提供 GNU coreutils 兼容命令。与现有 shell 命令同名的 —
 `cat`、`cp`、`date`、`df`、`echo`、`ls`、`mkdir`、`mv`、`pwd`、`rm`、`rmdir`、
 `sleep`、`stat`、`touch`、`uptime` — 会通过 coreutils 实现执行。
 
-`base32`, `base64`, `basename`, `cksum`, `comm`, `cut`, `dirname`, `du`,
-`expand`, `expr`, `factor`, `false`, `head`, `hostid`, `hostname`, `id`,
-`logname`, `md5sum`, `mktemp`, `nl`, `nproc`, `od`, `paste`, `printf`,
-`realpath`, `seq`, `sha1sum`, `sha256sum`, `shuf`, `sort`, `sync`, `tac`,
-`tail`, `time`, `truncate`, `true`, `uname`, `unexpand`, `uniq`, `unlink`,
-`users`, `wc`, `who`, `whoami`, `grep`, `tr`, `tee`, `env`, `printenv`, `groups`,
-`tty`, `test`/`[`, `dir`, `vdir`, `fold`, `cmp`, `join`, `split`, `dd`。
+```text
+`[`, `arch`, `b2sum`, `base32`, `base64`, `basename`, `basenc`, `cat`,
+`chcon`, `chgrp`, `chmod`, `chown`, `chroot`, `cksum`, `cmp`, `comm`, `cp`,
+`csplit`, `cut`, `date`, `dd`, `df`, `dir`, `dircolors`, `dirname`, `du`,
+`echo`, `env`, `expand`, `expr`, `factor`, `false`, `fmt`, `fold`, `grep`,
+`groups`, `head`, `hostid`, `hostname`, `id`, `install`, `join`, `kill`,
+`link`, `ln`, `logname`, `ls`, `md5sum`, `mkdir`, `mkfifo`, `mknod`,
+`mktemp`, `mv`, `nice`, `nl`, `nohup`, `nproc`, `numfmt`, `od`, `paste`,
+`pathchk`, `pinky`, `pr`, `printenv`, `printf`, `ptx`, `pwd`, `readlink`,
+`realpath`, `rm`, `rmdir`, `runcon`, `seq`, `sha1sum`, `sha224sum`,
+`sha256sum`, `sha384sum`, `sha512sum`, `shred`, `shuf`, `sleep`, `sort`,
+`split`, `stat`, `stdbuf`, `stty`, `sum`, `sync`, `tac`, `tail`, `tee`,
+`test`, `time`, `timeout`, `touch`, `tr`, `true`, `truncate`, `tsort`,
+`tty`, `uname`, `unexpand`, `uniq`, `unlink`, `uptime`, `users`, `vdir`,
+`wc`, `who`, `whoami`, `yes`.
+```
+
+全部 111 个 GNU coreutils 命令名称都以 `src/coreutils/` 下的 `no_std` Rust 内建实现提供 (RustOS 没有独立的进程二进制文件)。RSFS 目录项保存 Unix 风格权限位和所有者/组 ID，因此 `ls -l`、`stat`、`chmod`、`chown` 和 `chgrp` 可用。需要裸机环境无法提供功能的命令 (符号链接、设备节点、进程控制、SELinux 上下文) 接受 GNU 选项语法并报告 `Operation not supported`。
 
 `grep` 支持基本正则表达式 (`.`, `*`, `^`, `$`) 和常见选项如 `-i`, `-v`, `-n`,
 `-c`, `-l`, `-F`, `-x`, `-w`。`tr` 支持字节范围、转换、删除和压缩；`tee` 将管道
@@ -318,9 +329,18 @@ src/coreutils/mod.rs  # GNU coreutils 兼容内建分发 (date/echo/printf/seq/e
 src/coreutils/fs.rs   # 文件/磁盘命令 (ls/cp/mv/rm/mkdir/stat/df/du/touch/truncate/...)
 src/coreutils/text.rs # 文本命令 (cat/head/tail/wc/sort/uniq/cut/paste/grep/tr/od/...)
 src/coreutils/hash.rs # 哈希/编码命令 (md5sum/sha1sum/sha256sum/cksum/base32/base64)
+src/coreutils/hashes.rs # extended hashes/encodings (sha224/384/512sum, b2sum, sum, basenc)
+src/coreutils/extra.rs # arch, chmod/chown/chgrp/chcon, install, kill, link/ln, mkfifo/mknod, nice, numfmt, ...
+src/coreutils/more.rs  # csplit, fmt, pr, ptx, tsort
 src/allocator.rs      # 2 MiB 静态堆
 scripts/mkimg.py      # GPT + FAT32 ESP + RSFS 分区镜像生成器 (无需外部工具)
 scripts/mkvmware.sh   # 生成 VMware VMDK + VMX + 启动 ISO 包
 scripts/mkefiiso.py   # FAT16 El Torito EFI 启动 ISO 生成器 (修补平台 ID)
 build.sh / run.sh / run-gui.sh
 ```
+
+## 许可证
+
+RustOS 是自由软件：你可以依据自由软件基金会发布的 GNU 通用公共许可证第 3 版或 (由你选择) 任何更高版本的条款重新分发和/或修改它。
+
+完整文本见 [LICENSE](LICENSE) (GPL-3.0-or-later)。GNU coreutils 兼容命令是基于 GNU coreutils (Copyright © Free Software Foundation, Inc.) 的行为和算法用 Rust 实现的，并以相同许可证分发。

@@ -113,6 +113,11 @@ pub struct FileInfo {
     pub hour: u8,
     pub minute: u8,
     pub second: u8,
+    /// Unix permission bits (e.g. 0o644); 0 means default for the entry type.
+    pub mode: u16,
+    /// Owner/group IDs (RSFS only distinguishes root=0).
+    pub uid: u32,
+    pub gid: u32,
 }
 
 impl FileInfo {
@@ -569,6 +574,9 @@ fn free_chain(st: &mut FsState, first: u32) -> Result<(), FsError> {
 const FLAG_USED: u8 = 1;
 const FLAG_DIR: u8 = 2;
 const ENTRY_PARENT_OFF: usize = 52;
+const ENTRY_MODE_OFF: usize = 49;
+const ENTRY_UID_OFF: usize = 56;
+const ENTRY_GID_OFF: usize = 60;
 
 fn parse_name(name: &str) -> Result<([u8; 32], usize), FsError> {
     let bytes = name.as_bytes();
@@ -630,6 +638,12 @@ fn decode_entry(raw: &[u8], idx: usize) -> Option<FileInfo> {
         hour: raw[46],
         minute: raw[47],
         second: raw[48],
+        mode: {
+            let m = le_u16(&raw[ENTRY_MODE_OFF..ENTRY_MODE_OFF + 2]);
+            if m == 0 { if raw[40] & FLAG_DIR != 0 { 0o755 } else { 0o644 } } else { m }
+        },
+        uid: le_u32(&raw[ENTRY_UID_OFF..ENTRY_UID_OFF + 4]),
+        gid: le_u32(&raw[ENTRY_GID_OFF..ENTRY_GID_OFF + 4]),
     })
 }
 
@@ -650,6 +664,9 @@ fn encode_entry(info: &FileInfo) -> [u8; DIR_ENTRY_SIZE] {
     raw[46] = info.hour;
     raw[47] = info.minute;
     raw[48] = info.second;
+    put_u16(&mut raw[ENTRY_MODE_OFF..ENTRY_MODE_OFF + 2], info.mode);
+    put_u32(&mut raw[ENTRY_UID_OFF..ENTRY_UID_OFF + 4], info.uid);
+    put_u32(&mut raw[ENTRY_GID_OFF..ENTRY_GID_OFF + 4], info.gid);
     raw
 }
 
@@ -837,6 +854,9 @@ fn root_info() -> FileInfo {
         hour: 0,
         minute: 0,
         second: 0,
+        mode: 0o755,
+        uid: 0,
+        gid: 0,
     }
 }
 
@@ -1040,6 +1060,10 @@ pub fn write_file(path: &str, data: &[u8]) -> Result<(), FsError> {
     let first_new = write_data_locked(&mut st, data)?;
 
     let (year, month, day, hour, minute, second) = now_parts();
+    let (old_mode, old_uid, old_gid) = match &existing {
+        Some((_, old)) => (old.mode, old.uid, old.gid),
+        None => (0o644, 0, 0),
+    };
     let info = FileInfo {
         name: name_arr,
         name_len,
@@ -1054,6 +1078,9 @@ pub fn write_file(path: &str, data: &[u8]) -> Result<(), FsError> {
         hour,
         minute,
         second,
+        mode: old_mode,
+        uid: old_uid,
+        gid: old_gid,
     };
 
     let idx = match existing {
@@ -1123,6 +1150,9 @@ pub fn touch(path: &str) -> Result<(), FsError> {
                 hour,
                 minute,
                 second,
+                mode: 0o644,
+                uid: 0,
+                gid: 0,
             };
             write_entry_locked(&mut st, idx, Some(&info))?;
         }
@@ -1305,6 +1335,9 @@ fn mkdir_child_locked(
         hour,
         minute,
         second,
+        mode: 0o755,
+        uid: 0,
+        gid: 0,
     };
     write_entry_locked(st, idx, Some(&info))?;
     let _ = ata::flush_cache();
@@ -1562,6 +1595,28 @@ pub fn rename(old: &str, new: &str) -> Result<(), FsError> {
     Ok(())
 }
 
+/// Update permission bits and/or owner/group IDs of an existing entry.
+/// `None` leaves that field unchanged.  RSFS stores these in previously
+/// reserved directory-entry bytes, so v1 filesystems stay compatible.
+pub fn set_metadata(path: &str, mode: Option<u16>, uid: Option<u32>, gid: Option<u32>) -> Result<(), FsError> {
+    let mut st = FS.lock();
+    if !st.mounted {
+        return Err(FsError::NotMounted);
+    }
+    let (idx_opt, mut info) = resolve_existing_locked(&st, path)?;
+    if let Some(idx) = idx_opt {
+        if let Some(m) = mode { info.mode = m & 0o7777; }
+        if let Some(u) = uid { info.uid = u; }
+        if let Some(g) = gid { info.gid = g; }
+        write_entry_locked(&mut st, idx, Some(&info))?;
+        let _ = ata::flush_cache();
+        Ok(())
+    } else {
+        // The root directory has no on-disk entry to modify.
+        Ok(())
+    }
+}
+
 /// Copy a file's block chain into a new file.  If `dst` is an existing
 /// directory the copy is placed inside it; an existing destination file is
 /// overwritten.  Blocks are transferred in contiguous multi-sector batches,
@@ -1704,6 +1759,9 @@ pub fn copy_file(src: &str, dst: &str) -> Result<(), FsError> {
         hour,
         minute,
         second,
+        mode: info.mode,
+        uid: info.uid,
+        gid: info.gid,
     };
     let idx = match existing {
         Some((idx, _)) => idx,

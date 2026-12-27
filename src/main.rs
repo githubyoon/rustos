@@ -105,6 +105,11 @@ pub fn end_console_capture() -> Vec<u8> {
     CONSOLE_CAPTURE.lock().take().unwrap_or_default()
 }
 
+/// True while output is being captured for a pipeline stage.
+pub fn console_capturing() -> bool {
+    CONSOLE_CAPTURE.lock().is_some()
+}
+
 /// Format once and write the same text to both the framebuffer and COM1.
 #[doc(hidden)]
 pub fn kprint_args(args: core::fmt::Arguments) {

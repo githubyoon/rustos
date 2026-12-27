@@ -290,13 +290,24 @@ GUI에서도 키보드(PS/2)와 시리얼 입력은 모두 같은 셸로 들어�
 이름이 겹치는 `cat`, `cp`, `date`, `df`, `echo`, `ls`, `mkdir`, `mv`, `pwd`,
 `rm`, `rmdir`, `sleep`, `stat`, `touch`, `uptime`은 coreutils 구현으로 실행됩니다.
 
-`base32`, `base64`, `basename`, `cksum`, `comm`, `cut`, `dirname`, `du`,
-`expand`, `expr`, `factor`, `false`, `head`, `hostid`, `hostname`, `id`,
-`logname`, `md5sum`, `mktemp`, `nl`, `nproc`, `od`, `paste`, `printf`,
-`realpath`, `seq`, `sha1sum`, `sha256sum`, `shuf`, `sort`, `sync`, `tac`,
-`tail`, `time`, `truncate`, `true`, `uname`, `unexpand`, `uniq`, `unlink`,
-`users`, `wc`, `who`, `whoami`, `grep`, `tr`, `tee`, `env`, `printenv`, `groups`,
-`tty`, `test`/`[`, `dir`, `vdir`, `fold`, `cmp`, `join`, `split`, `dd`.
+```text
+`[`, `arch`, `b2sum`, `base32`, `base64`, `basename`, `basenc`, `cat`,
+`chcon`, `chgrp`, `chmod`, `chown`, `chroot`, `cksum`, `cmp`, `comm`, `cp`,
+`csplit`, `cut`, `date`, `dd`, `df`, `dir`, `dircolors`, `dirname`, `du`,
+`echo`, `env`, `expand`, `expr`, `factor`, `false`, `fmt`, `fold`, `grep`,
+`groups`, `head`, `hostid`, `hostname`, `id`, `install`, `join`, `kill`,
+`link`, `ln`, `logname`, `ls`, `md5sum`, `mkdir`, `mkfifo`, `mknod`,
+`mktemp`, `mv`, `nice`, `nl`, `nohup`, `nproc`, `numfmt`, `od`, `paste`,
+`pathchk`, `pinky`, `pr`, `printenv`, `printf`, `ptx`, `pwd`, `readlink`,
+`realpath`, `rm`, `rmdir`, `runcon`, `seq`, `sha1sum`, `sha224sum`,
+`sha256sum`, `sha384sum`, `sha512sum`, `shred`, `shuf`, `sleep`, `sort`,
+`split`, `stat`, `stdbuf`, `stty`, `sum`, `sync`, `tac`, `tail`, `tee`,
+`test`, `time`, `timeout`, `touch`, `tr`, `true`, `truncate`, `tsort`,
+`tty`, `uname`, `unexpand`, `uniq`, `unlink`, `uptime`, `users`, `vdir`,
+`wc`, `who`, `whoami`, `yes`.
+```
+
+111개 GNU coreutils 명령 이름이 모두 `src/coreutils/` 아래 `no_std` Rust 내장 구현으로 제공됩니다(RustOS에는 별도 프로세스 바이너리가 없습니다). RSFS 디렉터리 엔트리에 Unix 스타일 권한 비트와 소유자/그룹 ID를 저장하므로 `ls -l`, `stat`, `chmod`, `chown`, `chgrp`가 동작합니다. 심볼릭 링크, 장치 노드, 프로세스 제어, SELinux 컨텍스트처럼 베어메탈에서 제공할 수 없는 기능이 필요한 명령은 GNU 옵션 구문을 받아들이고 `Operation not supported`를 보고합니다.
 
 `grep` supports basic regular expressions (`.`, `*`, `^`, `$`) and common options
 such as `-i`, `-v`, `-n`, `-c`, `-l`, `-F`, `-x`, and `-w`. `tr` supports byte
@@ -340,9 +351,18 @@ src/coreutils/mod.rs  # GNU coreutils 호환 내장 명령 디스패치 (date/ec
 src/coreutils/fs.rs   # 파일/디스크 명령 (ls/cp/mv/rm/mkdir/stat/df/du/touch/truncate/...)
 src/coreutils/text.rs # 텍스트 명령 (cat/head/tail/wc/sort/uniq/cut/paste/grep/tr/od/...)
 src/coreutils/hash.rs # 해시/인코딩 명령 (md5sum/sha1sum/sha256sum/cksum/base32/base64)
+src/coreutils/hashes.rs # extended hashes/encodings (sha224/384/512sum, b2sum, sum, basenc)
+src/coreutils/extra.rs # arch, chmod/chown/chgrp/chcon, install, kill, link/ln, mkfifo/mknod, nice, numfmt, pr/...
+src/coreutils/more.rs  # csplit, fmt, pr, ptx, tsort
 src/allocator.rs      # 2 MiB 정적 힙
 scripts/mkimg.py      # GPT + FAT32 ESP + RSFS 파티션 이미지 생성기 (외부 도구 불필요)
 scripts/mkvmware.sh   # VMware용 VMDK + VMX + 부팅 ISO 번들 생성
 scripts/mkefiiso.py   # FAT16 El Torito EFI 부팅 ISO 생성기 (플랫폼 ID 패치)
 build.sh / run.sh / run-gui.sh
 ```
+
+## License
+
+RustOS는 자유 소프트웨어입니다. 자유 소프트웨어 재단(FSF)이 발행한 GNU 일반 공중 라이선스(GPL) 버전 3 또는 (선택에 따라) 그 이후 버전의 조건에 따라 재배포 및/또는 수정할 수 있습니다.
+
+전문은 [LICENSE](LICENSE)를 참고하세요(GPL-3.0-or-later). GNU coreutils 호환 명령들은 GNU coreutils(저작권 © Free Software Foundation, Inc.)의 동작과 알고리즘을 바탕으로 Rust로 구현한 것이며 동일한 라이선스로 배포됩니다.
