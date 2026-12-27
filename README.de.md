@@ -52,7 +52,7 @@ UEFI (OVMF / real firmware) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/m
     öffnet es wieder. Erneutes Klicken auf die aktive Dock-Schaltfläche blendet das Fenster
     aus.
   - Integrierte Apps (Wechsel per Klick auf Dock-Schaltflächen):
-    - `Terminal`: Textkonsolen-Viewport (standardmäßig 72x32 Zeichen) und Shell. Mit Bild auf/ab lassen sich bis zu 512 Zeilen Verlauf durchblättern.
+    - `Terminal`: Textkonsolen-Viewport (standardmäßig 72x32 Zeichen) und Shell. Mausrad oder Bild auf/ab blättert bis zu 512 Zeilen Verlauf durch.
     - `Files`: grafischer RSFS-Dateimanager. Zeigt den Pfad des aktuellen Ordners, eine Liste
       mit Ordnern zuerst (Größe/Datum) sowie Schaltflächen `Up`/`Root`/`New Folder`/`Rename`/
       `Copy`/`Cut`/`Paste`/`Delete`/`Refresh` und Seitenblättern. Klick zum Auswählen,

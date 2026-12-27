@@ -486,18 +486,24 @@ unsafe fn ps2_flush() {
     }
 }
 
-/// Wait briefly for the mouse to ACK a command, then flush any leftovers.
-fn ps2_mouse_wait_ack() {
+/// Read one response byte from the auxiliary device.
+fn ps2_mouse_response() -> Option<u8> {
     for _ in 0..100_000 {
         io_wait();
         unsafe {
-            if inb(0x64) & 1 != 0 {
-                let _ = inb(0x60);
-                break;
+            let status = inb(0x64);
+            if status & 1 != 0 && status & 0x20 != 0 {
+                return Some(inb(0x60));
             }
         }
     }
-    unsafe { ps2_flush() };
+    None
+}
+
+/// Send one mouse command and return its first response byte (normally ACK).
+fn ps2_mouse_command(byte: u8) -> Option<u8> {
+    if !ps2_write_mouse(byte) { return None; }
+    ps2_mouse_response()
 }
 
 /// Fully initialize the i8042 PS/2 controller for IRQ1 keyboard and IRQ12
@@ -540,13 +546,23 @@ fn init_ps2() {
         }
         ps2_flush();
 
-        // Mouse: reset defaults (0xF6) then enable data reporting (0xF4).
-        if ps2_write_mouse(0xF6) {
-            ps2_mouse_wait_ack();
+        // Reset defaults, then request the IntelliMouse wheel protocol using
+        // the standard sample-rate sequence. Fall back to 3-byte packets if
+        // the device does not identify as a wheel mouse.
+        let _ = ps2_mouse_command(0xF6);
+        let mut wheel = true;
+        for rate in [200u8, 100, 80] {
+            if ps2_mouse_command(0xF3) != Some(0xFA) || ps2_mouse_command(rate) != Some(0xFA) {
+                wheel = false;
+                break;
+            }
         }
-        if ps2_write_mouse(0xF4) {
-            ps2_mouse_wait_ack();
+        if wheel {
+            wheel = ps2_mouse_command(0xF2) == Some(0xFA)
+                && matches!(ps2_mouse_response(), Some(0x03 | 0x04));
         }
+        crate::mouse::set_wheel_mode(wheel);
+        let _ = ps2_mouse_command(0xF4);
         ps2_flush();
     }
 }

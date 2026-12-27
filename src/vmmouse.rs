@@ -124,6 +124,7 @@ pub fn poll() {
     let mut last_x = 0u32;
     let mut last_y = 0u32;
     let mut any = false;
+    let mut wheel = 0i32;
     {
         for _ in 0..300 {
             let status = backdoor(CMD_MOUSE_STATUS, 0);
@@ -137,6 +138,7 @@ pub fn poll() {
             last_btn = d[0];
             last_x = d[1];
             last_y = d[2];
+            wheel = wheel.saturating_add(d[3] as i32);
             any = true;
             VMMOUSE_PACKETS.fetch_add(1, Ordering::Relaxed);
         }
@@ -144,6 +146,7 @@ pub fn poll() {
     if !any {
         return;
     }
+    crate::mouse::record_wheel(wheel);
 
     // Button bits: left 0x20, right 0x10, middle 0x08 -> PS/2-style
     // bitmask (bit0 left, bit1 right, bit2 middle).

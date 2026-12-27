@@ -1183,6 +1183,13 @@ pub fn run(shell: &mut Shell) -> ! {
         let cy = cy as i32;
         let left = mouse::BUTTONS.load(Ordering::Relaxed) & 1 != 0;
         let moved = last_cursor != (cx, cy);
+        let wheel = mouse::take_wheel_delta();
+        if wheel != 0 && gui.win_visible && gui.active_app == AppKind::Terminal {
+            let (vx, vy, vw, vh) = gui.viewport();
+            if cx >= vx && cy >= vy && cx < vx + vw && cy < vy + vh {
+                fb::scroll_console(wheel.saturating_mul(3));
+            }
+        }
 
         if left && !prev_left {
             gui.on_press(cx, cy, shell);
