@@ -1680,6 +1680,9 @@ pub fn cmd_grep(rest: &str) {
     let mut extended = false;
     let mut whole = false;
     let mut word = false;
+    let mut before_context = 0usize;
+    let mut after_context = 0usize;
+    let mut group_separator = true;
     let mut patterns: Vec<String> = Vec::new();
     let mut files = Vec::new();
     let mut i = 0;
@@ -1710,6 +1713,29 @@ pub fn cmd_grep(rest: &str) {
         else if a == "-E" || a == "--extended-regexp" { extended = true; }
         else if a == "-x" || a == "--line-regexp" { whole = true; }
         else if a == "-w" || a == "--word-regexp" { word = true; }
+        else if a == "--no-group-separator" { group_separator = false; }
+        else if a == "-A" || a == "--after-context" || a == "-B" || a == "--before-context" || a == "-C" || a == "--context" {
+            i += 1;
+            if i >= args.len() { usage("grep", "option requires an argument"); return; }
+            let Ok(n) = args[i].parse::<usize>() else { usage("grep", "invalid context length"); return; };
+            if a == "-A" || a == "--after-context" { after_context = n; }
+            else if a == "-B" || a == "--before-context" { before_context = n; }
+            else { before_context = n; after_context = n; }
+        }
+        else if let Some(v) = a.strip_prefix("--after-context=") {
+            match v.parse::<usize>() { Ok(n) => after_context = n, Err(_) => { usage("grep", "invalid context length"); return; } }
+        }
+        else if let Some(v) = a.strip_prefix("--before-context=") {
+            match v.parse::<usize>() { Ok(n) => before_context = n, Err(_) => { usage("grep", "invalid context length"); return; } }
+        }
+        else if let Some(v) = a.strip_prefix("--context=") {
+            match v.parse::<usize>() { Ok(n) => { before_context = n; after_context = n; }, Err(_) => { usage("grep", "invalid context length"); return; } }
+        }
+        else if ["-A", "-B", "-C"].iter().any(|p| a.starts_with(p) && a.len() > p.len()) {
+            let (which, val) = if a.starts_with("-A") { ('A', &a[2..]) } else if a.starts_with("-B") { ('B', &a[2..]) } else { ('C', &a[2..]) };
+            let Ok(n) = val.parse::<usize>() else { usage("grep", "invalid context length"); return; };
+            if which == 'A' { after_context = n; } else if which == 'B' { before_context = n; } else { before_context = n; after_context = n; }
+        }
         else if a.starts_with('-') && a.len() > 1 && !a.starts_with("--") {
             for c in a[1..].chars() { match c {
                 'i'=>ignore_case=true,'v'=>invert=true,'n'=>number=true,'c'=>count=true,
@@ -1729,6 +1755,7 @@ pub fn cmd_grep(rest: &str) {
         let Some(data) = read_file("grep", path) else { continue; };
         let ranges = line_ranges(&data);
         let mut found = 0usize;
+        let mut selected = alloc::vec![false; ranges.len()];
         for (idx, &(s, e)) in ranges.iter().enumerate() {
             let end = if e > s && data[e - 1] == b'\n' { e - 1 } else { e };
             let line = &data[s..end];
@@ -1741,14 +1768,7 @@ pub fn cmd_grep(rest: &str) {
             }) ^ invert;
             if !matched { continue; }
             found += 1;
-            if quiet { continue; }
-            if files_only || no_files { continue; }
-            if !count {
-                if multi { kprint!("{}:", path); }
-                if number { kprint!("{}:", idx + 1); }
-                print_bytes(line);
-                kprintln!();
-            }
+            selected[idx] = true;
         }
         if quiet && found > 0 { break; }
         if files_only && found > 0 { kprintln!("{}", path); }
@@ -1756,6 +1776,29 @@ pub fn cmd_grep(rest: &str) {
         if count {
             if multi { kprint!("{}:", path); }
             kprintln!("{}", found);
+            continue;
+        }
+        if quiet || files_only || no_files || found == 0 { continue; }
+        let mut groups: Vec<(usize, usize)> = Vec::new();
+        for (idx, matched) in selected.iter().enumerate() {
+            if !matched { continue; }
+            let start = idx.saturating_sub(before_context);
+            let end = (idx + after_context + 1).min(ranges.len());
+            if let Some(last) = groups.last_mut() {
+                if start <= last.1 { last.1 = last.1.max(end); continue; }
+            }
+            groups.push((start, end));
+        }
+        for (group_idx, (start, end)) in groups.iter().enumerate() {
+            if group_idx > 0 && group_separator { kprintln!("--"); }
+            for idx in *start..*end {
+                let (s, e) = ranges[idx];
+                let line_end = if e > s && data[e - 1] == b'\n' { e - 1 } else { e };
+                if multi { kprint!("{}{}", path, if selected[idx] { ":" } else { "-" }); }
+                if number { kprint!("{}{}", idx + 1, if selected[idx] { ":" } else { "-" }); }
+                print_bytes(&data[s..line_end]);
+                kprintln!();
+            }
         }
     }
 }
