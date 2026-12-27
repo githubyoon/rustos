@@ -157,9 +157,11 @@ UEFI (OVMF / firmware real) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/m
     firmware puede alterar PIC/PIT/APIC, los temporizadores/IRQ se reconfiguran tras la
     llamada.
   - En resoluciones pequeñas (640x480, 800x600, etc.) los botones del dock y los glifos se
-    escalan a 1x, y el lienzo fijo de 1080x500 de las aplicaciones se escala automáticamente
-    para caber en el viewport de la ventana con mapeo inverso de coordenadas del ratón, de
-    modo que Files/Paint/Clock/Monitor/Snake siguen siendo usables.
+    escalan a 1x, y en resoluciones mayores que 1280x800 la ventana, la barra superior, el
+    dock, la fuente de mapa de bits, el cursor y el lienzo fijo de 1080x500 se amplían
+    proporcionalmente según `min(w / 1280, h / 800)` (con mapeo inverso de coordenadas del
+    ratón y escala entera de fuente/cursor limitada para que el dock siempre quepa), de modo
+    que Files/Paint/Clock/Monitor/Snake siguen siendo usables de 640x480 a 4K/5K.
   - Para verificar la ruta GOP sin hardware real, compila con
     `./build.sh --features force-gop`; incluso en QEMU se omite VBE y se usa el cambio de
     modo en tiempo de ejecución de UEFI GOP.

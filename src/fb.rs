@@ -24,6 +24,45 @@ const MAX_ROWS: usize = 100;
 const HISTORY_LINES: usize = 512;
 const SELECTION_BG: u32 = 0x356487;
 
+/// Reference desktop dimensions corresponding to 1.0x UI scale (1000 per-mille).
+pub const BASE_W: usize = 1280;
+pub const BASE_H: usize = 800;
+const MAX_FONT_SCALE: usize = 12;
+const MAX_CURSOR_SCALE: usize = 6;
+/// Sum of label character counts across all 10 dock buttons in `gui.rs`.
+const DOCK_LABEL_CHARS: usize = 58;
+
+/// Uniform UI scale factor in per-mille (1000 = 1.0x at 1280x800).
+/// Resolutions smaller than 1280x800 keep 1000 so compact layouts remain intact.
+pub fn ui_scale_milli(width: usize, height: usize) -> i32 {
+    let sx = (width as i64 * 1000) / BASE_W as i64;
+    let sy = (height as i64 * 1000) / BASE_H as i64;
+    sx.min(sy).max(1000) as i32
+}
+
+/// Scale a pixel measurement (designed at 1280x800) by `scale_milli`.
+#[inline]
+pub fn scale_px(px: i32, scale_milli: i32) -> i32 {
+    (((px as i64) * (scale_milli as i64) + 500) / 1000) as i32
+}
+
+fn font_scale_for(width: usize, height: usize) -> usize {
+    if width < 1024 || height < 600 {
+        return 1;
+    }
+    let ui = ui_scale_milli(width, height);
+    let mut s = ((2 * ui + 500) / 1000).clamp(2, MAX_FONT_SCALE as i32) as usize;
+    // Ensure the 10-button dock always fits with minimum padding and gaps.
+    while s > 2 && DOCK_LABEL_CHARS * 8 * s + 178 > width.saturating_sub(16) {
+        s -= 1;
+    }
+    s
+}
+
+fn cursor_scale_for(font_scale: usize) -> usize {
+    ((font_scale + 1) / 2).clamp(1, MAX_CURSOR_SCALE)
+}
+
 #[derive(Clone, Copy)]
 struct TerminalSelection {
     anchor_row: usize,
@@ -133,8 +172,9 @@ pub struct FbConsole {
     text_visible: bool,
     cursor_x: usize,
     cursor_y: usize,
+    cursor_scale: usize,
     cursor_drawn: bool,
-    cursor_bg: [[u32; CURSOR_W]; CURSOR_H],
+    cursor_bg: Vec<u32>,
     /// Bounding box of pixels written since the last host present
     /// (`x0, y0, x1, y1`; x1/y1 exclusive).
     dirty: Option<(usize, usize, usize, usize)>,
@@ -272,10 +312,28 @@ impl FbConsole {
         if !self.cursor_drawn {
             return;
         }
-        for dy in 0..CURSOR_H {
-            for dx in 0..CURSOR_W {
-                let px = self.cursor_bg[dy][dx];
-                self.put_pixel(self.cursor_x + dx, self.cursor_y + dy, px);
+        let s = self.cursor_scale;
+        let cw = CURSOR_W * s;
+        let ch = CURSOR_H * s;
+        if self.cursor_x + cw <= self.width && self.cursor_y + ch <= self.height {
+            self.mark_dirty(
+                self.cursor_x,
+                self.cursor_y,
+                self.cursor_x + cw,
+                self.cursor_y + ch,
+            );
+            let base = self.base as *mut u32;
+            for dy in 0..ch {
+                let dst = unsafe { base.add((self.cursor_y + dy) * self.stride + self.cursor_x) };
+                let src = unsafe { self.cursor_bg.as_ptr().add(dy * cw) };
+                copy_row(dst, src, cw);
+            }
+        } else {
+            for dy in 0..ch {
+                for dx in 0..cw {
+                    let px = self.cursor_bg[dy * cw + dx];
+                    self.put_pixel(self.cursor_x + dx, self.cursor_y + dy, px);
+                }
             }
         }
         self.cursor_drawn = false;
@@ -283,27 +341,38 @@ impl FbConsole {
 
     /// Save the pixels under the cursor and draw the arrow on top.
     fn draw_cursor(&mut self) {
+        let s = self.cursor_scale;
+        let cw = CURSOR_W * s;
+        let ch = CURSOR_H * s;
         if self.cursor_drawn
-            || self.cursor_x + CURSOR_W > self.width
-            || self.cursor_y + CURSOR_H > self.height
+            || self.cursor_x + cw > self.width
+            || self.cursor_y + ch > self.height
         {
             return;
         }
         let black = self.encode(0x000000);
         let white = self.encode(0xFFFFFF);
-        for dy in 0..CURSOR_H {
-            for dx in 0..CURSOR_W {
-                let p = unsafe {
-                    self.base
-                        .add(((self.cursor_y + dy) * self.stride + self.cursor_x + dx) * 4)
-                        as *const u32
-                };
-                let old = unsafe { ptr::read_volatile(p) };
-                self.cursor_bg[dy][dx] = old;
-                match CURSOR[dy][dx] {
-                    b'B' => self.put_pixel(self.cursor_x + dx, self.cursor_y + dy, black),
-                    b'W' => self.put_pixel(self.cursor_x + dx, self.cursor_y + dy, white),
-                    _ => {}
+        self.mark_dirty(
+            self.cursor_x,
+            self.cursor_y,
+            self.cursor_x + cw,
+            self.cursor_y + ch,
+        );
+        let base = self.base as *mut u32;
+        for dy in 0..ch {
+            let src_row = CURSOR[dy / s];
+            let bg_off = dy * cw;
+            let fb_row = unsafe { base.add((self.cursor_y + dy) * self.stride + self.cursor_x) };
+            for dx in 0..cw {
+                unsafe {
+                    let p = fb_row.add(dx);
+                    let old = ptr::read_volatile(p);
+                    self.cursor_bg[bg_off + dx] = old;
+                    match src_row[dx / s] {
+                        b'B' => ptr::write_volatile(p, black),
+                        b'W' => ptr::write_volatile(p, white),
+                        _ => {}
+                    }
                 }
             }
         }
@@ -313,8 +382,10 @@ impl FbConsole {
     /// Move the logical cursor position without touching the framebuffer.
     /// Caller controls erase/draw so pixel backup stays consistent.
     fn move_cursor_raw(&mut self, dx: i32, dy: i32) {
-        let max_x = self.width.saturating_sub(CURSOR_W);
-        let max_y = self.height.saturating_sub(CURSOR_H);
+        let cw = CURSOR_W * self.cursor_scale;
+        let ch = CURSOR_H * self.cursor_scale;
+        let max_x = self.width.saturating_sub(cw);
+        let max_y = self.height.saturating_sub(ch);
         let nx = ((self.cursor_x as i32).saturating_add(dx)).clamp(0, max_x as i32) as usize;
         let ny = ((self.cursor_y as i32).saturating_add(dy)).clamp(0, max_y as i32) as usize;
         if nx != self.cursor_x || ny != self.cursor_y {
@@ -327,8 +398,10 @@ impl FbConsole {
 
     /// Move to an absolute pixel position (also discards pending deltas).
     fn set_cursor_raw(&mut self, x: usize, y: usize) {
-        let max_x = self.width.saturating_sub(CURSOR_W);
-        let max_y = self.height.saturating_sub(CURSOR_H);
+        let cw = CURSOR_W * self.cursor_scale;
+        let ch = CURSOR_H * self.cursor_scale;
+        let max_x = self.width.saturating_sub(cw);
+        let max_y = self.height.saturating_sub(ch);
         let nx = x.min(max_x);
         let ny = y.min(max_y);
         if nx != self.cursor_x || ny != self.cursor_y {
@@ -394,8 +467,8 @@ impl FbConsole {
         let gw = 8 * step;
         let gh = 8 * step;
         self.mark_dirty(x, y, (x + gw).min(self.width), (y + gh).min(self.height));
-        if step <= 4 {
-            let mut rowbuf = [0u32; 32];
+        if step <= MAX_FONT_SCALE {
+            let mut rowbuf = [0u32; 8 * MAX_FONT_SCALE];
             let clip_w = (x + gw).min(self.width) - x;
             match bg {
                 Some(bg) => {
@@ -986,7 +1059,10 @@ pub fn present_if_dirty() -> bool {
 
 /// Take over the UEFI GOP linear framebuffer (32bpp RGBX or BGRX).
 pub fn init(base: usize, width: usize, height: usize, stride: usize, is_rgb: bool) {
-    let scale = if width >= 1024 && height >= 600 { 2 } else { 1 };
+    let scale = font_scale_for(width, height);
+    let cursor_scale = cursor_scale_for(scale);
+    let cursor_w = CURSOR_W * cursor_scale;
+    let cursor_h = CURSOR_H * cursor_scale;
     let cols = (width / (8 * scale)).max(1).min(MAX_COLS);
     let rows = (height / (8 * scale)).max(1).min(MAX_ROWS);
     let mut console = FbConsole {
@@ -1013,10 +1089,11 @@ pub fn init(base: usize, width: usize, height: usize, stride: usize, is_rgb: boo
         scroll_offset: 0,
         selection: None,
         text_visible: true,
-        cursor_x: (width.saturating_sub(CURSOR_W)) / 2,
-        cursor_y: (height.saturating_sub(CURSOR_H)) / 2,
+        cursor_x: (width.saturating_sub(cursor_w)) / 2,
+        cursor_y: (height.saturating_sub(cursor_h)) / 2,
+        cursor_scale,
         cursor_drawn: false,
-        cursor_bg: [[0; CURSOR_W]; CURSOR_H],
+        cursor_bg: alloc::vec![0; cursor_w * cursor_h],
         dirty: None,
     };
     IS_RGB.store(is_rgb, Ordering::Relaxed);
@@ -1047,7 +1124,10 @@ pub fn resize_mode(mode: &crate::display::DisplayMode) -> bool {
     if width < 320 || height < 200 || mode.stride < width {
         return false;
     }
-    let scale = if width >= 1024 && height >= 600 { 2 } else { 1 };
+    let scale = font_scale_for(width, height);
+    let cursor_scale = cursor_scale_for(scale);
+    let cursor_w = CURSOR_W * cursor_scale;
+    let cursor_h = CURSOR_H * cursor_scale;
     let cols = (width / (8 * scale)).max(1).min(MAX_COLS);
     let rows = (height / (8 * scale)).max(1).min(MAX_ROWS);
     let mut guard = CONSOLE.lock();
@@ -1073,11 +1153,17 @@ pub fn resize_mode(mode: &crate::display::DisplayMode) -> bool {
             c.cells[r][col] = b' ';
         }
     }
+    c.history_head = 0;
+    c.history_len = 0;
+    c.scroll_offset = 0;
+    c.selection = None;
     c.text_visible = false;
+    c.cursor_scale = cursor_scale;
+    c.cursor_bg.resize(cursor_w * cursor_h, 0);
     c.cursor_drawn = false;
     c.dirty = None;
-    let cx = width.saturating_sub(CURSOR_W) / 2;
-    let cy = height.saturating_sub(CURSOR_H) / 2;
+    let cx = width.saturating_sub(cursor_w) / 2;
+    let cy = height.saturating_sub(cursor_h) / 2;
     c.cursor_x = cx;
     c.cursor_y = cy;
     IS_RGB.store(mode.is_rgb, Ordering::Relaxed);
@@ -1409,6 +1495,96 @@ impl Frame {
                 let dst = unsafe { base.add((dy + row) * stride + dx) };
                 let mut xacc = 0u64;
                 for x in 0..dw {
+                    let sxi = (xacc >> 32) as usize;
+                    xacc += step_x;
+                    unsafe { *dst.add(x) = *sp.add(sxi) };
+                }
+            }
+        }
+    }
+
+    /// Blit a sub-rectangle of an app off-screen buffer scaled from `(sw, sh)`
+    /// to `(dw, dh)`, updating only the destination pixels covering source
+    /// rect `(rx, ry, rw, rh)` (relative to `(sx, sy)`).  Coordinates match
+    /// `blit_scaled` bit-for-bit so incremental updates leave no seams.
+    pub fn blit_scaled_rect(
+        &mut self,
+        dx: i32,
+        dy: i32,
+        dw: i32,
+        dh: i32,
+        src: &[u32],
+        src_stride: usize,
+        sx: usize,
+        sy: usize,
+        sw: usize,
+        sh: usize,
+        rx: i32,
+        ry: i32,
+        rw: i32,
+        rh: i32,
+    ) {
+        if dw <= 0 || dh <= 0 || sw == 0 || sh == 0 || rw <= 0 || rh <= 0 {
+            return;
+        }
+        let rx0 = rx.max(0) as usize;
+        let ry0 = ry.max(0) as usize;
+        let rx1 = (rx.saturating_add(rw)).min(sw as i32) as usize;
+        let ry1 = (ry.saturating_add(rh)).min(sh as i32) as usize;
+        if rx0 >= rx1 || ry0 >= ry1 {
+            return;
+        }
+        if dw as usize == sw && dh as usize == sh {
+            self.blit(
+                dx + rx0 as i32,
+                dy + ry0 as i32,
+                src,
+                src_stride,
+                sx + rx0,
+                sy + ry0,
+                rx1 - rx0,
+                ry1 - ry0,
+            );
+            return;
+        }
+        if let Some(c) = self.console() {
+            if dx < 0 || dy < 0 {
+                return;
+            }
+            let (dx, dy) = (dx as usize, dy as usize);
+            let (dw, dh) = (dw as usize, dh as usize);
+            if dx.saturating_add(dw) > c.width
+                || dy.saturating_add(dh) > c.height
+                || sx.saturating_add(sw) > src_stride
+                || sy.saturating_add(sh).saturating_mul(src_stride) > src.len()
+            {
+                return;
+            }
+            let dx0 = ((rx0 as u64 * dw as u64) / sw as u64).saturating_sub(1) as usize;
+            let dy0 = ((ry0 as u64 * dh as u64) / sh as u64).saturating_sub(1) as usize;
+            let dx1 = (((rx1 as u64 * dw as u64) + sw as u64 - 1) / sw as u64)
+                .saturating_add(1)
+                .min(dw as u64) as usize;
+            let dy1 = (((ry1 as u64 * dh as u64) + sh as u64 - 1) / sh as u64)
+                .saturating_add(1)
+                .min(dh as u64) as usize;
+            if dx0 >= dx1 || dy0 >= dy1 {
+                return;
+            }
+            c.mark_dirty(dx + dx0, dy + dy0, dx + dx1, dy + dy1);
+            let base = c.base as *mut u32;
+            let stride = c.stride;
+            let step_x = ((sw as u64) << 32) / (dw as u64);
+            let step_y = ((sh as u64) << 32) / (dh as u64);
+            let mut yacc = (dy0 as u64) * step_y;
+            let xacc0 = (dx0 as u64) * step_x;
+            for row in dy0..dy1 {
+                let syi = sy + (yacc >> 32) as usize;
+                yacc += step_y;
+                let sp = unsafe { src.as_ptr().add(syi * src_stride + sx) };
+                let dst = unsafe { base.add((dy + row) * stride + dx) };
+                let mut xacc = xacc0;
+                for x in dx0..dx1 {
                     let sxi = (xacc >> 32) as usize;
                     xacc += step_x;
                     unsafe { *dst.add(x) = *sp.add(sxi) };

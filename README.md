@@ -157,9 +157,12 @@ UEFI (OVMF / real firmware) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/m
     kernel GDT/IDT/segments are put back afterwards. Since firmware `SetMode` can
     disturb PIC/PIT/APIC, timers/IRQs are rearmed after the call.
   - On small resolutions (640x480, 800x600, etc.) dock buttons and glyphs are
-    scaled down 1x, and the fixed 1080x500 app canvas is automatically scaled to
-    fit the window viewport with inverse mouse coordinate mapping, so
-    Files/Paint/Clock/Monitor/Snake remain usable.
+    scaled down 1x, and on resolutions larger than 1280x800 the window, top bar,
+    dock, bitmap font, cursor, and fixed 1080x500 app canvas scale up
+    proportionally using `min(w / 1280, h / 800)` (with inverse mouse coordinate
+    mapping and integer-step font/cursor scaling, capped so the dock always fits),
+    so Files/Paint/Clock/Monitor/Snake remain crisp and usable from 640x480 up to
+    4K/5K.
   - To verify the GOP path without real hardware, build with
     `./build.sh --features force-gop`; even in QEMU this skips VBE and uses UEFI
     GOP runtime mode switching.

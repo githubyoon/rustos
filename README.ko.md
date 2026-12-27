@@ -136,8 +136,10 @@ UEFI (OVMF/실제 펌웨어) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/
     세그먼트 선택자를 복원하고, 복귀 후 커널 GDT/IDT/세그먼트를 되돌립니다.
     펌웨어 `SetMode`가 PIC/PIT/APIC를 건드릴 수 있어 호출 후 타이머/IRQ를 재무장합니다.
   - 작은 해상도(640x480, 800x600 등)에서는 독 버튼과 글자를 1x 스케일로 줄이고,
-    고정 1080x500 앱 캔버스를 창 뷰포트에 맞춰 자동 축소 표시하며 마우스 좌표를
-    역변환하므로 Files/Paint/Clock/Monitor/Snake도 그대로 조작할 수 있습니다.
+    1280x800보다 큰 해상도에서는 `min(w / 1280, h / 800)` 비율로 창, 상단바, 독,
+    비트맵 폰트, 마우스 커서, 고정 1080x500 앱 캔버스도 함께 확대(마우스 좌표 역변환
+    및 독 너비에 맞춘 정수 폰트/커서 배율 적용)하여 640x480부터 4K/5K까지 같은
+    비율로 Files/Paint/Clock/Monitor/Snake를 조작할 수 있습니다.
   - 실제 하드웨어 없이 GOP 경로를 검증하려면 `./build.sh --features force-gop`로
     빌드해 QEMU에서도 VBE를 건너뛰고 UEFI GOP 런타임 전환 경로를 사용합니다.
 - **시계 설정**: `date set YYYY-MM-DD HH:MM:SS` 또는 `settime`으로 CMOS RTC를

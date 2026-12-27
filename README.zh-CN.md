@@ -122,9 +122,11 @@ UEFI (OVMF / 真实固件) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/ma
     而在 `ExitBootServices` 之后这是不可能的。运行时调用前后会恢复固件原来的
     GDTR/IDTR 和段选择子，之后恢复内核的 GDT/IDT/段。由于固件 `SetMode` 可能干扰
     PIC/PIT/APIC，调用后会重新配置定时器/IRQ。
-  - 在小分辨率 (640x480、800x600 等) 下，程序坞按钮和字形按 1x 缩小，固定的 1080x500
-    应用画布会自动缩放以适应窗口视口，并反向映射鼠标坐标，因此 Files/Paint/Clock/
-    Monitor/Snake 仍可使用。
+  - 在小分辨率 (640x480、800x600 等) 下，程序坞按钮和字形按 1x 缩小；在大于 1280x800
+    的分辨率下，窗口、顶部栏、程序坞、位图字体、光标以及固定的 1080x500 应用画布会按
+    `min(w / 1280, h / 800)` 比例放大 (反向映射鼠标坐标，并按程序坞宽度限制整数
+    字体/光标倍率)，因此从 640x480 到 4K/5K 都能保持一致比例使用 Files/Paint/Clock/
+    Monitor/Snake。
   - 若要在没有真实硬件的情况下验证 GOP 路径，使用 `./build.sh --features force-gop`
     构建；即使在 QEMU 中也会跳过 VBE 并使用 UEFI GOP 运行时模式切换。
 - **时钟设置**：使用 `date set YYYY-MM-DD HH:MM:SS` 或 `settime` 直接设置 CMOS RTC

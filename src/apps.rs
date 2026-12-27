@@ -90,8 +90,8 @@ pub fn present_fit(f: &mut Frame, x: i32, y: i32, dw: i32, dh: i32) {
 }
 
 /// Update a sub-rectangle (in native app coordinates) of the app view.  When
-/// the app is shown scaled down, repaint the full scaled view instead (still
-/// only a few hundred thousand pixels).
+/// the app is scaled down or up, only the corresponding destination rectangle
+/// is resampled and blitted so Paint drags stay responsive at high resolutions.
 pub fn present_rect_fit(
     f: &mut Frame,
     x: i32,
@@ -106,7 +106,24 @@ pub fn present_rect_fit(
     if dw == APP_W && dh == APP_H {
         present_rect(f, x, y, rx, ry, rw, rh);
     } else {
-        present_fit(f, x, y, dw, dh);
+        let buf = APP_BUF.get();
+        let n = (APP_W as usize) * (APP_H as usize);
+        f.blit_scaled_rect(
+            x,
+            y,
+            dw,
+            dh,
+            &buf[..n],
+            APP_W as usize,
+            0,
+            0,
+            APP_W as usize,
+            APP_H as usize,
+            rx,
+            ry,
+            rw,
+            rh,
+        );
     }
 }
 

@@ -163,9 +163,11 @@ UEFI (OVMF / real firmware) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/m
     restaurés, puis le GDT/IDT/segments du noyau sont remis en place. Comme `SetMode` du
     micrologiciel peut perturber PIC/PIT/APIC, les timers/IRQ sont réarmés après l'appel.
   - Sur les petites résolutions (640x480, 800x600, etc.) les boutons du dock et les glyphes
-    sont réduits à 1x, et le canevas fixe 1080x500 des applications est automatiquement mis
-    à l'échelle pour tenir dans la fenêtre avec un mappage inverse des coordonnées de la
-    souris, afin que Files/Paint/Clock/Monitor/Snake restent utilisables.
+    sont réduits à 1x, et au-delà de 1280x800 la fenêtre, la barre supérieure, le dock, la
+    police bitmap, le curseur et le canevas fixe 1080x500 s'agrandissent proportionnellement
+    selon `min(w / 1280, h / 800)` (avec mappage inverse des coordonnées de la souris et
+    échelle entière de police/curseur plafonnée pour que le dock tienne toujours), afin que
+    Files/Paint/Clock/Monitor/Snake restent utilisables de 640x480 à 4K/5K.
   - Pour vérifier le chemin GOP sans matériel réel, compilez avec
     `./build.sh --features force-gop` ; même dans QEMU cela saute VBE et utilise la
     commutation de mode à l'exécution de l'UEFI GOP.

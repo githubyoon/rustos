@@ -156,8 +156,10 @@ UEFI (OVMF / real firmware) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/m
     Segmente des Kernels zurückgesetzt. Da Firmware-`SetMode` PIC/PIT/APIC stören kann,
     werden Timer/IRQs nach dem Aufruf neu scharfgeschaltet.
   - Bei kleinen Auflösungen (640x480, 800x600 usw.) werden Dock-Schaltflächen und Glyphen auf
-    1x verkleinert und die feste 1080x500-App-Leinwand automatisch in den Fenster-Viewport
-    skaliert, mit inverser Mauskoordinatenabbildung, sodass Files/Paint/Clock/Monitor/Snake
+    1x verkleinert, und über 1280x800 werden Fenster, obere Leiste, Dock, Bitmap-Schrift,
+    Mauszeiger und die feste 1080x500-App-Leinwand proportional nach `min(w / 1280, h / 800)`
+    vergrößert (mit inverser Mauskoordinatenabbildung und ganzzahliger Schrift-/Zeigerskalierung,
+    begrenzt auf die Dock-Breite), sodass Files/Paint/Clock/Monitor/Snake von 640x480 bis 4K/5K
     nutzbar bleiben.
   - Um den GOP-Pfad ohne echte Hardware zu prüfen, mit `./build.sh --features force-gop`
     bauen; selbst in QEMU wird dabei VBE übersprungen und der UEFI-GOP-Laufzeitmoduswechsel
