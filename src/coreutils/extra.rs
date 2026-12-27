@@ -101,7 +101,7 @@ fn parse_octal_mode(s: &str) -> Option<u16> {
     u16::from_str_radix(s, 8).ok().map(|v| v & 0o7777)
 }
 
-fn apply_symbolic_mode(current: u16, spec: &str) -> Option<u16> {
+fn apply_symbolic_mode(current: u16, spec: &str, is_dir: bool) -> Option<u16> {
     let mut mode = current;
     for clause in spec.split(',') {
         if clause.is_empty() {
@@ -126,12 +126,18 @@ fn apply_symbolic_mode(current: u16, spec: &str) -> Option<u16> {
         if op != b'+' && op != b'-' && op != b'=' { return None; }
         i += 1;
         let mut perm = 0u16;
+        let mut special = 0u16;
         while i < bytes.len() {
             match bytes[i] {
                 b'r' => perm |= 4,
                 b'w' => perm |= 2,
-                b'x' | b'X' => perm |= 1,
-                b's' | b't' => {}
+                b'x' => perm |= 1,
+                b'X' => { if is_dir || mode & 0o111 != 0 { perm |= 1; } }
+                b's' => {
+                    if who & 4 != 0 { special |= 0o4000; }
+                    if who & 2 != 0 { special |= 0o2000; }
+                }
+                b't' => { if who & 1 != 0 { special |= 0o1000; } }
                 _ => return None,
             }
             i += 1;
@@ -143,6 +149,9 @@ fn apply_symbolic_mode(current: u16, spec: &str) -> Option<u16> {
                     mode &= !(7 << shift);
                 }
             }
+            if who & 4 != 0 { mode &= !0o4000; }
+            if who & 2 != 0 { mode &= !0o2000; }
+            if who & 1 != 0 { mode &= !0o1000; }
         }
         for (bit, shift) in [(4u8, 6u16), (2u8, 3u16), (1u8, 0u16)] {
             if who & bit == 0 { continue; }
@@ -151,15 +160,18 @@ fn apply_symbolic_mode(current: u16, spec: &str) -> Option<u16> {
             else if op == b'-' { mode &= !bits; }
             else { mode |= bits; }
         }
+        if op == b'+' { mode |= special; }
+        else if op == b'-' { mode &= !special; }
+        else { mode |= special; }
     }
     Some(mode & 0o7777)
 }
 
-fn compute_chmod(current: u16, spec: &str) -> Option<u16> {
+fn compute_chmod(current: u16, spec: &str, is_dir: bool) -> Option<u16> {
     if let Some(m) = parse_octal_mode(spec) {
         return Some(m);
     }
-    apply_symbolic_mode(current, spec)
+    apply_symbolic_mode(current, spec, is_dir)
 }
 
 fn parse_id(s: &str) -> Option<u32> {
@@ -233,7 +245,7 @@ pub fn cmd_chmod(rest: &str) -> () {
     let spec = mode_spec.unwrap_or_else(|| "0".to_string());
     // Validate the mode once against a dummy entry so a bad mode is diagnosed
     // even when the target list is empty.
-    if compute_chmod(0o644, &spec).is_none() {
+    if compute_chmod(0o644, &spec, false).is_none() {
         kprintln!("chmod: invalid mode: '{}'", spec);
         return;
     }
@@ -246,7 +258,7 @@ pub fn cmd_chmod(rest: &str) -> () {
         walk_paths(p, recursive, &mut targets);
         for t in targets {
             let (info, _) = match rsfs::stat(&t) { Ok(v) => v, Err(_) => continue };
-            let new_mode = match compute_chmod(info.mode, &spec) {
+            let new_mode = match compute_chmod(info.mode, &spec, info.is_dir) {
                 Some(m) => m,
                 None => { kprintln!("chmod: invalid mode: '{}'", spec); return; }
             };

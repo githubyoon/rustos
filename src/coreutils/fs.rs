@@ -447,7 +447,7 @@ pub fn cmd_rm(rest: &str) -> () {
     }
 }
 
-fn copy_dir(src: &str, target: &str) -> Result<(), FsError> {
+fn copy_dir(src: &str, target: &str, preserve: bool) -> Result<(), FsError> {
     if !is_dir(target) {
         rsfs::mkdir_all(target)?;
     }
@@ -457,9 +457,11 @@ fn copy_dir(src: &str, target: &str) -> Result<(), FsError> {
         let s = join_path(src, name);
         let t = join_path(target, name);
         if e.is_dir {
-            copy_dir(&s, &t)?;
+            copy_dir(&s, &t, preserve)?;
+            if preserve { rsfs::set_metadata(&t, Some(e.mode), Some(e.uid), Some(e.gid))?; }
         } else {
             rsfs::copy_file(&s, &t)?;
+            if preserve { rsfs::set_metadata(&t, Some(e.mode), Some(e.uid), Some(e.gid))?; }
         }
     }
     Ok(())
@@ -471,6 +473,7 @@ pub fn cmd_cp(rest: &str) -> () {
     let mut no_clobber = false;
     let mut verbose = false;
     let mut no_target_dir = false;
+    let mut preserve = false;
     let mut target_dir: Option<String> = None;
     let mut operands: Vec<String> = Vec::new();
     let mut i = 0usize;
@@ -483,7 +486,10 @@ pub fn cmd_cp(rest: &str) -> () {
         if a == "--recursive" { recursive = true; }
         else if a == "--no-clobber" { no_clobber = true; }
         else if a == "--verbose" { verbose = true; }
-        else if a == "--force" || a == "--interactive" || a == "--preserve" || a == "--no-target-directory" {
+        else if a == "--preserve" || a == "-p" { preserve = true; }
+        else if a == "-a" || a == "--archive" { recursive = true; preserve = true; }
+        else if a.starts_with("--preserve=") { preserve = true; }
+        else if a == "--force" || a == "--interactive" || a == "--no-target-directory" {
             if a == "--no-target-directory" { no_target_dir = true; }
         }
         else if a == "-t" || a == "--target-directory" {
@@ -500,7 +506,9 @@ pub fn cmd_cp(rest: &str) -> () {
                     'r' | 'R' => recursive = true,
                     'n' => no_clobber = true,
                     'v' => verbose = true,
-                    'f' | 'i' => {}
+                    'f' | 'i' => {},
+                    'p' => preserve = true,
+                    'a' => { recursive = true; preserve = true; },
                     'T' => no_target_dir = true,
                     't' => {
                         let restopt = &a[j + 1..];
@@ -582,13 +590,16 @@ pub fn cmd_cp(rest: &str) -> () {
                 kprintln!("cp: cannot copy a directory, '{}', into itself, '{}'", src, target);
                 continue;
             }
-            match copy_dir(src, &target) {
+            match copy_dir(src, &target, preserve) {
                 Ok(()) => if verbose { kprintln!("'{}' -> '{}'", src, target); }
                 Err(e) => kprintln!("cp: cannot copy '{}' to '{}': {}", src, target, errno_message(e)),
             }
         } else {
             match rsfs::copy_file(src, &target) {
-                Ok(()) => if verbose { kprintln!("'{}' -> '{}'", src, target); }
+                Ok(()) => {
+                    if preserve { let _ = rsfs::set_metadata(&target, Some(info.mode), Some(info.uid), Some(info.gid)); }
+                    if verbose { kprintln!("'{}' -> '{}'", src, target); }
+                }
                 Err(e) => kprintln!("cp: cannot create regular file '{}': {}", target, errno_message(e)),
             }
         }

@@ -539,11 +539,13 @@ pub fn lexical_abs(path: &str) -> Option<String> {
 pub fn permission_string(mode: u16, is_dir: bool) -> String {
     let mut s = String::with_capacity(10);
     s.push(if is_dir { 'd' } else { '-' });
-    let bits = [(mode >> 6) & 7, (mode >> 3) & 7, mode & 7];
-    for b in bits {
+    for (idx, b) in [(mode >> 6) & 7, (mode >> 3) & 7, mode & 7].into_iter().enumerate() {
         s.push(if b & 4 != 0 { 'r' } else { '-' });
         s.push(if b & 2 != 0 { 'w' } else { '-' });
-        s.push(if b & 1 != 0 { 'x' } else { '-' });
+        let (special, letter) = match idx { 0 => (0o4000, 's'), 1 => (0o2000, 's'), _ => (0o1000, 't') };
+        let has_special = mode & special != 0;
+        s.push(if has_special { if b & 1 != 0 { letter } else { letter.to_ascii_uppercase() } }
+              else if b & 1 != 0 { 'x' } else { '-' });
     }
     s
 }
