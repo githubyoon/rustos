@@ -50,7 +50,8 @@ UEFI (OVMF / real firmware) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/m
   - Shared window chrome: title bar, shadow, and border without rounded corners,
     with one active app at a time. Dragging the title bar moves the window while
     preserving app state and scrollback text; `X` closes it and the dock button
-    reopens it. Clicking the active dock button again hides the window.
+    reopens it. Clicking the active dock button again hides the window. The title bar
+    controls minimize and maximize/restore it; drag the lower-right corner to resize.
   - Built-in apps (switch by clicking dock buttons):
     - `Terminal`: text console viewport (72x32 characters by default) and shell. Use the mouse wheel or Page Up/Down to scroll through up to 512 lines of terminal history.
       Drag over terminal text to select it; `Ctrl+Shift+C` copies to RustOS's internal clipboard and `Ctrl+Shift+V` pastes into the shell.

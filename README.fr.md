@@ -53,7 +53,8 @@ UEFI (OVMF / real firmware) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/m
     une seule application active à la fois. Faire glisser la barre de titre déplace la
     fenêtre tout en conservant l'état de l'application et le texte défilé ; `X` la ferme
     et le bouton du dock la rouvre. Cliquer à nouveau sur le bouton actif du dock masque la
-    fenêtre.
+    fenêtre. Les boutons de la barre de titre permettent de la réduire ou de l’agrandir/restaurer ;
+    faites glisser le coin inférieur droit pour la redimensionner.
   - Applications intégrées (bascule en cliquant sur les boutons du dock) :
     - `Terminal` : fenêtre de console texte (72x32 caractères par défaut) et shell. La molette ou Page Up/Down permet de parcourir jusqu'à 512 lignes d'historique.
       Faites glisser sur le texte pour le sélectionner ; `Ctrl+Shift+C` le copie dans le presse-papiers interne de RustOS et `Ctrl+Shift+V` le colle dans le shell.

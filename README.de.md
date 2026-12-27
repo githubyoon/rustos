@@ -50,7 +50,8 @@ UEFI (OVMF / real firmware) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/m
     jeweils nur einer aktiven App. Ziehen der Titelleiste verschiebt das Fenster unter
     Beibehaltung von App-Zustand und Scrollback-Text; `X` schließt es und die Dock-Schaltfläche
     öffnet es wieder. Erneutes Klicken auf die aktive Dock-Schaltfläche blendet das Fenster
-    aus.
+    aus. Die Titelleistenschaltflächen minimieren oder maximieren/wiederherstellen das Fenster;
+    ziehen Sie die rechte untere Ecke, um seine Größe zu ändern.
   - Integrierte Apps (Wechsel per Klick auf Dock-Schaltflächen):
     - `Terminal`: Textkonsolen-Viewport (standardmäßig 72x32 Zeichen) und Shell. Mausrad oder Bild auf/ab blättert bis zu 512 Zeilen Verlauf durch.
       Ziehen Sie über den Text, um ihn auszuwählen; `Ctrl+Shift+C` kopiert in die interne RustOS-Zwischenablage und `Ctrl+Shift+V` fügt ihn in die Shell ein.

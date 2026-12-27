@@ -170,6 +170,8 @@ struct Gui {
     win_y: i32,
     win_w: i32,
     win_h: i32,
+    normal_rect: (i32, i32, i32, i32),
+    maximized: bool,
     win_visible: bool,
 
     active_app: AppKind,
@@ -179,6 +181,7 @@ struct Gui {
     snake: SnakeState,
 
     dragging: bool,
+    resizing: bool,
     drag_dx: i32,
     drag_dy: i32,
     hover_btn: i32,
@@ -402,6 +405,8 @@ impl Gui {
             win_y,
             win_w,
             win_h,
+            normal_rect: (win_x, win_y, win_w, win_h),
+            maximized: false,
             win_visible: true,
             active_app: AppKind::Terminal,
             files: FilesState::new(),
@@ -409,6 +414,7 @@ impl Gui {
             monitor: MonitorState::new(),
             snake: SnakeState::new(ticks),
             dragging: false,
+            resizing: false,
             drag_dx: 0,
             drag_dy: 0,
             hover_btn: -1,
@@ -478,6 +484,8 @@ impl Gui {
         self.win_y = win_y;
         self.win_w = win_w;
         self.win_h = win_h;
+        self.normal_rect = (win_x, win_y, win_w, win_h);
+        self.maximized = false;
         self.dock_y = dock_y;
         self.btn_y = btn_y;
         self.btn_x = btn_x;
@@ -485,6 +493,7 @@ impl Gui {
         self.hover_btn = -1;
         self.hover_close = false;
         self.dragging = false;
+        self.resizing = false;
     }
 
     #[inline]
@@ -582,6 +591,57 @@ impl Gui {
             self.close_w,
             self.close_h,
         )
+    }
+
+    fn max_rect(&self) -> (i32, i32, i32, i32) {
+        let (cx, cy, cw, ch) = self.close_rect();
+        (cx - self.close_w - self.sp(5), cy, cw, ch)
+    }
+
+    fn min_rect(&self) -> (i32, i32, i32, i32) {
+        let (mx, my, _, mh) = self.max_rect();
+        (mx - self.close_w - self.sp(5), my, self.close_w, mh)
+    }
+
+    fn hit_rect(x: i32, y: i32, r: (i32, i32, i32, i32)) -> bool {
+        x >= r.0 && x < r.0 + r.2 && y >= r.1 && y < r.1 + r.3
+    }
+
+    fn draw_window_controls(&self, f: &mut Frame) {
+        let (mx, my, mw, mh) = self.max_rect();
+        let (ix, iy, iw, ih) = self.min_rect();
+        for (x, y, w, h) in [(ix, iy, iw, ih), (mx, my, mw, mh)] {
+            f.rect(x, y, w, h, 0x2B3F58);
+            f.outline(x, y, w, h, self.outline_t, 0x45648A);
+        }
+        f.rect(ix + self.sp(7), iy + ih / 2, iw - self.sp(14), self.outline_t.max(1), C_TEXT);
+        let inset = self.sp(7).max(2);
+        f.outline(mx + inset, my + inset, mw - inset * 2, mh - inset * 2, self.outline_t.max(1), C_TEXT);
+    }
+
+    fn toggle_maximize(&mut self) {
+        if self.maximized {
+            (self.win_x, self.win_y, self.win_w, self.win_h) = self.normal_rect;
+            self.maximized = false;
+        } else {
+            self.normal_rect = (self.win_x, self.win_y, self.win_w, self.win_h);
+            self.win_x = self.win_pad;
+            self.win_y = self.topbar_h + self.win_pad;
+            self.win_w = (self.w - self.win_pad * 2).max(1);
+            self.win_h = (self.h - self.dock_h - self.win_y - self.win_pad).max(1);
+            self.maximized = true;
+        }
+        self.dragging = false;
+        self.show_window();
+    }
+
+    fn resize_to(&mut self, x: i32, y: i32) {
+        let min_w = self.sp(480).min(self.w - self.win_pad * 2).max(1);
+        let min_h = self.sp(220).min(self.h - self.topbar_h - self.dock_h - self.win_pad * 2).max(1);
+        self.win_w = (x - self.win_x).clamp(min_w, (self.w - self.win_x - self.win_pad).max(min_w));
+        self.win_h = (y - self.win_y).clamp(min_h, (self.h - self.dock_h - self.win_y - self.win_pad).max(min_h));
+        self.normal_rect = (self.win_x, self.win_y, self.win_w, self.win_h);
+        self.show_window();
     }
 
     fn hit_button(&self, x: i32, y: i32) -> i32 {
@@ -862,6 +922,7 @@ impl Gui {
             );
         }
         self.draw_close_button(f, self.hover_close);
+        self.draw_window_controls(f);
 
         f.rect(x + b, y + self.title_h, w - b * 2, self.sep_h, C_TITLE_SEP);
 
@@ -1052,6 +1113,23 @@ impl Gui {
             self.hide_window();
             return;
         }
+        if self.win_visible && Self::hit_rect(x, y, self.min_rect()) {
+            self.hide_window();
+            return;
+        }
+        if self.win_visible && Self::hit_rect(x, y, self.max_rect()) {
+            self.toggle_maximize();
+            return;
+        }
+        if self.win_visible && !self.maximized
+            && x >= self.win_x + self.win_w - self.sp(18)
+            && x < self.win_x + self.win_w
+            && y >= self.win_y + self.win_h - self.sp(18)
+            && y < self.win_y + self.win_h
+        {
+            self.resizing = true;
+            return;
+        }
 
         let btn = self.hit_button(x, y);
         if btn >= 0 {
@@ -1080,7 +1158,10 @@ impl Gui {
         }
 
         // Start dragging when the title bar is pressed.
-        if self.win_visible
+        if self.win_visible && !Self::hit_rect(x, y, self.close_rect())
+            && !Self::hit_rect(x, y, self.max_rect())
+            && !Self::hit_rect(x, y, self.min_rect())
+            && !self.maximized
             && x >= self.win_x
             && x < self.win_x + self.win_w
             && y >= self.win_y
@@ -1131,6 +1212,7 @@ impl Gui {
 
     fn on_release(&mut self, x: i32, y: i32) {
         self.dragging = false;
+        self.resizing = false;
         if self.win_visible && self.active_app == AppKind::Files {
             if let Some((lx, ly)) = self.app_local(x, y) {
                 if apps::files_release(&mut self.files, lx, ly) {
@@ -1143,6 +1225,10 @@ impl Gui {
     }
 
     fn drag_to(&mut self, x: i32, y: i32) {
+        if self.resizing {
+            self.resize_to(x, y);
+            return;
+        }
         if !self.dragging {
             return;
         }
@@ -1427,7 +1513,7 @@ pub fn run(shell: &mut Shell) -> ! {
                 }
             }
         }
-        if gui.dragging && moved {
+        if (gui.dragging || gui.resizing) && moved {
             gui.drag_to(cx, cy);
         }
         if left && moved && gui.win_visible && gui.active_app == AppKind::Files {
