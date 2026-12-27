@@ -1,0 +1,1218 @@
+//! Framebuffer console + GUI drawing primitives.
+//!
+//! Draws 8x8 `font8x8` glyphs (scaled 2x) straight into the UEFI GOP 32bpp
+//! linear framebuffer. After `ExitBootServices` this is our own console —
+//! no firmware services are used.
+//!
+//! The console keeps a character grid so its text can be re-rendered at an
+//! arbitrary viewport (the terminal window of the GUI) and moved/resized.
+//! `frame()` gives the GUI a locked drawing context that keeps the software
+//! mouse cursor on top of everything.
+
+use core::fmt;
+use core::ptr;
+use core::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use font8x8::UnicodeFonts;
+use spin::{Mutex, MutexGuard};
+
+const COLOR_FG: u32 = 0xE0E0E0;
+const COLOR_BG: u32 = 0x101018;
+
+const MAX_COLS: usize = 160;
+const MAX_ROWS: usize = 100;
+
+/// Software mouse cursor (arrow) bitmap: B = black outline, W = white fill,
+/// '.' = transparent.
+const CURSOR_W: usize = 12;
+const CURSOR_H: usize = 16;
+const CURSOR: [&[u8]; CURSOR_H] = [
+    b"B...........",
+    b"BB..........",
+    b"BWB.........",
+    b"BWWB........",
+    b"BWWWB.......",
+    b"BWWWWB......",
+    b"BWWWWWB.....",
+    b"BWWWWWWB....",
+    b"BWWWWWWWB...",
+    b"BWWWWWWWWB..",
+    b"BWWWWWWWWWB.",
+    b"BWWWWWBBBBBB",
+    b"BWWBWWB.....",
+    b"BWB.BWWB....",
+    b"BB..BWWB....",
+    b"B....BWWB...",
+];
+
+/// Fill `count` consecutive 32bpp pixels using `rep stosd` (much faster than
+/// a per-pixel loop, especially under TCG).
+#[inline]
+pub(crate) fn fill_row(dst: *mut u32, count: usize, color: u32) {
+    if count == 0 {
+        return;
+    }
+    unsafe {
+        core::arch::asm!(
+            "cld",
+            "rep stosd",
+            inout("rdi") dst => _,
+            inout("ecx") count => _,
+            inout("eax") color => _,
+            options(nostack),
+        );
+    }
+}
+
+/// Copy `count` consecutive 32bpp pixels (source and destination must not
+/// overlap; `copy_rect` handles overlap by ordering rows/columns).
+#[inline]
+pub(crate) fn copy_row(dst: *mut u32, src: *const u32, count: usize) {
+    if count == 0 {
+        return;
+    }
+    unsafe {
+        core::arch::asm!(
+            "cld",
+            "rep movsd",
+            inout("rdi") dst => _,
+            inout("rsi") src => _,
+            inout("ecx") count => _,
+            options(nostack),
+        );
+    }
+}
+
+pub struct FbConsole {
+    base: *mut u8,
+    width: usize,
+    height: usize,
+    stride: usize,
+    is_rgb: bool,
+    scale: usize,
+    cols: usize,
+    rows: usize,
+    col: usize,
+    row: usize,
+    fg: u32,
+    bg: u32,
+    view_x: usize,
+    view_y: usize,
+    view_w: usize,
+    view_h: usize,
+    cells: [[u8; MAX_COLS]; MAX_ROWS],
+    text_visible: bool,
+    cursor_x: usize,
+    cursor_y: usize,
+    cursor_drawn: bool,
+    cursor_bg: [[u32; CURSOR_W]; CURSOR_H],
+    /// Bounding box of pixels written since the last host present
+    /// (`x0, y0, x1, y1`; x1/y1 exclusive).
+    dirty: Option<(usize, usize, usize, usize)>,
+}
+
+// The console exclusively owns the framebuffer; it is only accessed through
+// the global Mutex below.
+unsafe impl Send for FbConsole {}
+
+impl FbConsole {
+    #[inline]
+    fn mark_dirty(&mut self, x0: usize, y0: usize, x1: usize, y1: usize) {
+        if x0 >= x1 || y0 >= y1 {
+            return;
+        }
+        self.dirty = Some(match self.dirty {
+            None => (x0, y0, x1, y1),
+            Some((dx0, dy0, dx1, dy1)) => {
+                (dx0.min(x0), dy0.min(y0), dx1.max(x1), dy1.max(y1))
+            }
+        });
+    }
+
+    fn encode(&self, rgb: u32) -> u32 {
+        let r = (rgb >> 16) & 0xFF;
+        let g = (rgb >> 8) & 0xFF;
+        let b = rgb & 0xFF;
+        if self.is_rgb {
+            // GOP PixelFormat::Rgb: little-endian bytes [R, G, B, X].
+            (b << 16) | (g << 8) | r
+        } else {
+            // GOP PixelFormat::Bgr: little-endian bytes [B, G, R, X].
+            (r << 16) | (g << 8) | b
+        }
+    }
+
+    #[inline]
+    fn put_pixel(&mut self, x: usize, y: usize, color: u32) {
+        if x >= self.width || y >= self.height {
+            return;
+        }
+        self.mark_dirty(x, y, x + 1, y + 1);
+        unsafe {
+            let p = self.base.add((y * self.stride + x) * 4) as *mut u32;
+            ptr::write_volatile(p, color);
+        }
+    }
+
+    fn fill_rect(&mut self, x: usize, y: usize, w: usize, h: usize, color: u32) {
+        if w == 0 || h == 0 {
+            return;
+        }
+        let x0 = x.min(self.width);
+        let y0 = y.min(self.height);
+        let x1 = x.saturating_add(w).min(self.width);
+        let y1 = y.saturating_add(h).min(self.height);
+        if x0 >= x1 || y0 >= y1 {
+            return;
+        }
+        self.mark_dirty(x0, y0, x1, y1);
+        let count = x1 - x0;
+        for yy in y0..y1 {
+            let row = unsafe { (self.base as *mut u32).add(yy * self.stride + x0) };
+            fill_row(row, count, color);
+        }
+    }
+
+    /// Copy a rectangle of pixels within the framebuffer. Handles overlap by
+    /// choosing the safe row/column direction, so the terminal window can be
+    /// moved by blitting its pixels instead of repainting it from scratch.
+    fn copy_rect(&mut self, sx: usize, sy: usize, dx: usize, dy: usize, w: usize, h: usize) {
+        if w == 0 || h == 0 {
+            return;
+        }
+        let base = self.base as *mut u32;
+        let x1 = (dx + w).min(self.width);
+        let y1 = (dy + h).min(self.height);
+        if dx >= x1 || dy >= y1 {
+            return;
+        }
+        self.mark_dirty(dx, dy, x1, y1);
+        let stride = self.stride;
+        if dy == sy && dx > sx {
+            // Same rows, moving right: copy each row backwards.
+            for row in 0..h {
+                let src = unsafe { base.add((sy + row) * stride + sx) };
+                let dst = unsafe { base.add((dy + row) * stride + dx) };
+                let mut i = w;
+                while i > 0 {
+                    i -= 1;
+                    unsafe { *dst.add(i) = *src.add(i) };
+                }
+            }
+        } else if dy > sy {
+            // Moving down: copy rows bottom-up so the source is not clobbered.
+            for row in (0..h).rev() {
+                let src = unsafe { base.add((sy + row) * stride + sx) };
+                let dst = unsafe { base.add((dy + row) * stride + dx) };
+                copy_row(dst, src, w);
+            }
+        } else {
+            for row in 0..h {
+                let src = unsafe { base.add((sy + row) * stride + sx) };
+                let dst = unsafe { base.add((dy + row) * stride + dx) };
+                copy_row(dst, src, w);
+            }
+        }
+    }
+
+    fn fill_rect_rgb(&mut self, x: usize, y: usize, w: usize, h: usize, rgb: u32) {
+        let color = self.encode(rgb);
+        self.fill_rect(x, y, w, h, color);
+    }
+
+    fn clear_screen(&mut self) {
+        if self.text_visible {
+            self.fill_rect_rgb(self.view_x, self.view_y, self.view_w, self.view_h, self.bg);
+        }
+        for r in 0..self.rows {
+            for c in 0..self.cols {
+                self.cells[r][c] = b' ';
+            }
+        }
+        self.col = 0;
+        self.row = 0;
+    }
+
+    /// Restore the framebuffer pixels that were covered by the cursor.
+    fn erase_cursor(&mut self) {
+        if !self.cursor_drawn {
+            return;
+        }
+        for dy in 0..CURSOR_H {
+            for dx in 0..CURSOR_W {
+                let px = self.cursor_bg[dy][dx];
+                self.put_pixel(self.cursor_x + dx, self.cursor_y + dy, px);
+            }
+        }
+        self.cursor_drawn = false;
+    }
+
+    /// Save the pixels under the cursor and draw the arrow on top.
+    fn draw_cursor(&mut self) {
+        if self.cursor_drawn
+            || self.cursor_x + CURSOR_W > self.width
+            || self.cursor_y + CURSOR_H > self.height
+        {
+            return;
+        }
+        let black = self.encode(0x000000);
+        let white = self.encode(0xFFFFFF);
+        for dy in 0..CURSOR_H {
+            for dx in 0..CURSOR_W {
+                let p = unsafe {
+                    self.base
+                        .add(((self.cursor_y + dy) * self.stride + self.cursor_x + dx) * 4)
+                        as *const u32
+                };
+                let old = unsafe { ptr::read_volatile(p) };
+                self.cursor_bg[dy][dx] = old;
+                match CURSOR[dy][dx] {
+                    b'B' => self.put_pixel(self.cursor_x + dx, self.cursor_y + dy, black),
+                    b'W' => self.put_pixel(self.cursor_x + dx, self.cursor_y + dy, white),
+                    _ => {}
+                }
+            }
+        }
+        self.cursor_drawn = true;
+    }
+
+    /// Move the logical cursor position without touching the framebuffer.
+    /// Caller controls erase/draw so pixel backup stays consistent.
+    fn move_cursor_raw(&mut self, dx: i32, dy: i32) {
+        let max_x = self.width.saturating_sub(CURSOR_W);
+        let max_y = self.height.saturating_sub(CURSOR_H);
+        let nx = ((self.cursor_x as i32).saturating_add(dx)).clamp(0, max_x as i32) as usize;
+        let ny = ((self.cursor_y as i32).saturating_add(dy)).clamp(0, max_y as i32) as usize;
+        if nx != self.cursor_x || ny != self.cursor_y {
+            self.cursor_x = nx;
+            self.cursor_y = ny;
+            CURSOR_X.store(nx as i32, Ordering::Relaxed);
+            CURSOR_Y.store(ny as i32, Ordering::Relaxed);
+        }
+    }
+
+    /// Move to an absolute pixel position (also discards pending deltas).
+    fn set_cursor_raw(&mut self, x: usize, y: usize) {
+        let max_x = self.width.saturating_sub(CURSOR_W);
+        let max_y = self.height.saturating_sub(CURSOR_H);
+        let nx = x.min(max_x);
+        let ny = y.min(max_y);
+        if nx != self.cursor_x || ny != self.cursor_y {
+            self.cursor_x = nx;
+            self.cursor_y = ny;
+            CURSOR_X.store(nx as i32, Ordering::Relaxed);
+            CURSOR_Y.store(ny as i32, Ordering::Relaxed);
+        }
+    }
+
+    /// Apply queued mouse input (relative deltas and/or absolute position)
+    /// to the logical cursor position. Does not touch the framebuffer.
+    fn apply_pending(&mut self) {
+        let px = PENDING_DX.swap(0, Ordering::Relaxed);
+        let py = PENDING_DY.swap(0, Ordering::Relaxed);
+        let ax = ABS_X.swap(-1, Ordering::Relaxed);
+        let ay = ABS_Y.swap(-1, Ordering::Relaxed);
+        if ax >= 0 && ay >= 0 {
+            self.set_cursor_raw(ax as usize, ay as usize);
+        } else if px != 0 || py != 0 {
+            self.move_cursor_raw(px, py);
+        }
+    }
+
+    /// Run `f` with the software cursor hidden, then redraw it. Pending
+    /// mouse input arriving while `f` runs is applied after erasing the
+    /// cursor, so text drawn under the arrow is never wiped out later.
+    fn with_cursor_hidden(&mut self, f: impl FnOnce(&mut Self)) {
+        self.erase_cursor();
+        self.apply_pending();
+        f(self);
+        loop {
+            self.draw_cursor();
+            let has_pending = PENDING_DX.load(Ordering::Relaxed) != 0
+                || PENDING_DY.load(Ordering::Relaxed) != 0
+                || ABS_X.load(Ordering::Relaxed) >= 0;
+            if !has_pending {
+                break;
+            }
+            self.erase_cursor();
+            self.apply_pending();
+        }
+    }
+
+    #[inline]
+    fn cell_origin(&self, col: usize, row: usize) -> (usize, usize) {
+        (
+            self.view_x + col * 8 * self.scale,
+            self.view_y + row * 8 * self.scale,
+        )
+    }
+
+    /// Draw one glyph at a pixel position. `bg` = None means transparent.
+    /// Rows are assembled in a small scratch buffer and copied with one row
+    /// copy per scanline, which is much faster than per-pixel volatile stores
+    /// (especially under QEMU TCG).
+    fn draw_glyph_at(&mut self, x: usize, y: usize, ch: char, fg: u32, bg: Option<u32>) {
+        let glyph = font8x8::BASIC_FONTS.get(ch).unwrap_or([0u8; 8]);
+        let step = self.scale;
+        if x >= self.width || y >= self.height {
+            return;
+        }
+        let gw = 8 * step;
+        let gh = 8 * step;
+        self.mark_dirty(x, y, (x + gw).min(self.width), (y + gh).min(self.height));
+        if step <= 4 {
+            let mut rowbuf = [0u32; 32];
+            let clip_w = (x + gw).min(self.width) - x;
+            match bg {
+                Some(bg) => {
+                    for (r, &bits) in glyph.iter().enumerate() {
+                        let py0 = y + r * step;
+                        if py0 >= self.height {
+                            break;
+                        }
+                        for bit in 0..8 {
+                            let c = if bits & (1 << bit) != 0 { fg } else { bg };
+                            for k in 0..step {
+                                rowbuf[bit * step + k] = c;
+                            }
+                        }
+                        let py1 = (py0 + step).min(self.height);
+                        for yy in py0..py1 {
+                            let dst = unsafe {
+                                (self.base as *mut u32).add(yy * self.stride + x)
+                            };
+                            copy_row(dst, rowbuf.as_ptr(), clip_w);
+                        }
+                    }
+                }
+                None => {
+                    for (r, &bits) in glyph.iter().enumerate() {
+                        let py0 = y + r * step;
+                        if py0 >= self.height {
+                            break;
+                        }
+                        let py1 = (py0 + step).min(self.height);
+                        let mut bit = 0;
+                        while bit < 8 {
+                            if bits & (1 << bit) == 0 {
+                                bit += 1;
+                                continue;
+                            }
+                            let start = bit;
+                            while bit < 8 && bits & (1 << bit) != 0 {
+                                bit += 1;
+                            }
+                            let px0 = x + start * step;
+                            if px0 >= self.width {
+                                break;
+                            }
+                            let px1 = (x + bit * step).min(self.width);
+                            for yy in py0..py1 {
+                                let dst = unsafe {
+                                    (self.base as *mut u32).add(yy * self.stride + px0)
+                                };
+                                fill_row(dst, px1 - px0, fg);
+                            }
+                        }
+                    }
+                }
+            }
+            return;
+        }
+        // Large-scale fallback (not used by the current 1x/2x UI scalers).
+        for (r, bits) in glyph.iter().enumerate() {
+            let py0 = y + r * step;
+            if py0 >= self.height {
+                break;
+            }
+            for bit in 0..8 {
+                let on = bits & (1 << bit) != 0;
+                let color = if on {
+                    fg
+                } else {
+                    match bg {
+                        Some(c) => c,
+                        None => continue,
+                    }
+                };
+                let px0 = x + bit * step;
+                if px0 >= self.width {
+                    break;
+                }
+                let px1 = (px0 + step).min(self.width);
+                let py1 = (py0 + step).min(self.height);
+                for yy in py0..py1 {
+                    let row = unsafe { (self.base as *mut u32).add(yy * self.stride) };
+                    for xx in px0..px1 {
+                        unsafe { ptr::write_volatile(row.add(xx), color) };
+                    }
+                }
+            }
+        }
+    }
+
+    fn draw_cell(&mut self, col: usize, row: usize) {
+        if !self.text_visible || col >= self.cols || row >= self.rows {
+            return;
+        }
+        let (x, y) = self.cell_origin(col, row);
+        let ch = self.cells[row][col] as char;
+        let fg = self.encode(self.fg);
+        let bg = self.encode(self.bg);
+        // Draw background and glyph in a single pass. Never clear the cell
+        // first: without double buffering that would be visible as a blink.
+        self.draw_glyph_at(x, y, ch, fg, Some(bg));
+    }
+
+    /// Repaint the whole console viewport from the character grid. Each cell
+    /// is painted opaquely in one pass, so there is no blank intermediate
+    /// frame (the old content is overwritten cell by cell).
+    fn render_all(&mut self) {
+        if !self.text_visible {
+            return;
+        }
+        let fg = self.encode(self.fg);
+        let bg = self.encode(self.bg);
+        for r in 0..self.rows {
+            for c in 0..self.cols {
+                let ch = self.cells[r][c] as char;
+                let (x, y) = self.cell_origin(c, r);
+                self.draw_glyph_at(x, y, ch, fg, Some(bg));
+            }
+        }
+    }
+
+    fn draw_row(&mut self, row: usize) {
+        if !self.text_visible || row >= self.rows {
+            return;
+        }
+        let fg = self.encode(self.fg);
+        let bg = self.encode(self.bg);
+        for c in 0..self.cols {
+            let ch = self.cells[row][c] as char;
+            let (x, y) = self.cell_origin(c, row);
+            self.draw_glyph_at(x, y, ch, fg, Some(bg));
+        }
+    }
+
+    /// Set the rectangle the text console renders into. Keeping the same
+    /// character geometry (cols/rows) preserves the text grid, so dragging
+    /// the terminal window does not lose scrollback.
+    fn set_viewport(&mut self, x: usize, y: usize, w: usize, h: usize) {
+        let x = x.min(self.width.saturating_sub(1));
+        let y = y.min(self.height.saturating_sub(1));
+        let w = w.min(self.width - x).max(1);
+        let h = h.min(self.height - y).max(1);
+        let cols = (w / (8 * self.scale)).max(1).min(MAX_COLS);
+        let rows = (h / (8 * self.scale)).max(1).min(MAX_ROWS);
+        let geometry_changed = cols != self.cols || rows != self.rows;
+        self.view_x = x;
+        self.view_y = y;
+        self.view_w = w;
+        self.view_h = h;
+        self.cols = cols;
+        self.rows = rows;
+        if geometry_changed {
+            self.col = 0;
+            self.row = 0;
+            for r in 0..MAX_ROWS {
+                for c in 0..MAX_COLS {
+                    self.cells[r][c] = b' ';
+                }
+            }
+        }
+    }
+
+    fn scroll_up(&mut self) {
+        if self.rows <= 1 {
+            return;
+        }
+        for r in 1..self.rows {
+            self.cells[r - 1] = self.cells[r];
+        }
+        for c in 0..MAX_COLS {
+            self.cells[self.rows - 1][c] = b' ';
+        }
+        if !self.text_visible {
+            return;
+        }
+        // Scroll the pixels that are already on screen up by one text row,
+        // then only paint the newly exposed bottom row. This avoids wiping
+        // and redrawing the whole terminal window on every scroll.
+        let cell = 8 * self.scale;
+        let grid_w = self.cols * cell;
+        let grid_h = self.rows * cell;
+        if grid_h > cell {
+            self.copy_rect(
+                self.view_x,
+                self.view_y + cell,
+                self.view_x,
+                self.view_y,
+                grid_w,
+                grid_h - cell,
+            );
+        }
+        self.draw_row(self.rows - 1);
+    }
+
+    fn newline(&mut self) {
+        if self.row + 1 >= self.rows {
+            self.scroll_up();
+            self.row = self.rows - 1;
+        } else {
+            self.row += 1;
+        }
+        self.col = 0;
+    }
+
+    fn put_char(&mut self, ch: char) {
+        match ch {
+            '\n' => self.newline(),
+            '\r' => self.col = 0,
+            '\x08' => {
+                // Move back one cell, crossing a soft-wrapped line boundary
+                // if necessary, and erase the character there.
+                if self.col > 0 {
+                    self.col -= 1;
+                } else if self.row > 0 {
+                    self.row -= 1;
+                    self.col = self.cols - 1;
+                } else {
+                    return;
+                }
+                self.cells[self.row][self.col] = b' ';
+                self.draw_cell(self.col, self.row);
+            }
+            c if (c as u32) >= 0x20 => {
+                if self.col >= self.cols {
+                    self.newline();
+                }
+                let b = if (c as u32) < 0x80 { c as u8 } else { b'?' };
+                self.cells[self.row][self.col] = b;
+                self.draw_cell(self.col, self.row);
+                self.col += 1;
+                if self.col >= self.cols {
+                    self.newline();
+                }
+            }
+            _ => {}
+        }
+        DIRTY.store(true, Ordering::Relaxed);
+    }
+}
+
+impl fmt::Write for FbConsole {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        for ch in s.chars() {
+            self.put_char(ch);
+        }
+        Ok(())
+    }
+}
+
+static CONSOLE: Mutex<Option<FbConsole>> = Mutex::new(None);
+
+/// Pending relative mouse delta, queued by the IRQ12 handler so it never
+/// blocks on (or deadlocks with) the console lock held by normal printing.
+static PENDING_DX: AtomicI32 = AtomicI32::new(0);
+static PENDING_DY: AtomicI32 = AtomicI32::new(0);
+
+/// Latest absolute cursor position (pixels), or -1 if none is queued.
+static ABS_X: AtomicI32 = AtomicI32::new(-1);
+static ABS_Y: AtomicI32 = AtomicI32::new(-1);
+
+/// Published software cursor position, readable without taking the console
+/// lock (so `info` still reports it while the mouse IRQ is busy drawing).
+static CURSOR_X: AtomicI32 = AtomicI32::new(0);
+static CURSOR_Y: AtomicI32 = AtomicI32::new(0);
+static IS_RGB: AtomicBool = AtomicBool::new(false);
+static SCREEN_W: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+static SCREEN_H: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+/// Encode a 0xRRGGBB colour for a specific framebuffer pixel format. Used by
+/// off-screen app buffers so they can be blitted with a plain row copy.
+#[inline(always)]
+pub fn encode_rgb_with(rgb: u32, is_rgb: bool) -> u32 {
+    let r = (rgb >> 16) & 0xFF;
+    let g = (rgb >> 8) & 0xFF;
+    let b = rgb & 0xFF;
+    if is_rgb {
+        (b << 16) | (g << 8) | r
+    } else {
+        (r << 16) | (g << 8) | b
+    }
+}
+
+/// Encode a 0xRRGGBB colour for the active framebuffer pixel format.
+#[inline]
+pub fn encode_rgb(rgb: u32) -> u32 {
+    encode_rgb_with(rgb, IS_RGB.load(Ordering::Relaxed))
+}
+
+/// True when the framebuffer layout is RGBX (rather than BGRX).
+#[inline]
+pub fn is_rgb() -> bool {
+    IS_RGB.load(Ordering::Relaxed)
+}
+
+/// Decode an encoded pixel with a pre-read framebuffer format flag, so tight
+/// loops (e.g. BMP export) do not reload the atomic on every pixel.
+#[inline(always)]
+pub fn decode_rgb_with(px: u32, is_rgb: bool) -> u32 {
+    if is_rgb {
+        let r = px & 0xFF;
+        let g = (px >> 8) & 0xFF;
+        let b = (px >> 16) & 0xFF;
+        (r << 16) | (g << 8) | b
+    } else {
+        px & 0x00FF_FFFF
+    }
+}
+
+/// Decode an encoded framebuffer pixel back to 0xRRGGBB.
+#[inline]
+#[allow(dead_code)]
+pub fn decode_rgb(px: u32) -> u32 {
+    decode_rgb_with(px, is_rgb())
+}
+
+/// Set when console text changed and the GUI should repaint.
+static DIRTY: AtomicBool = AtomicBool::new(false);
+
+/// Present the framebuffer to the host if anything was drawn since the last
+/// call (used by the VMware SVGA backend, which requires explicit updates).
+/// Only the bounding box of modified pixels is sent, keeping mouse/text
+/// updates fast even at 4K/5K resolutions.
+pub fn present_if_dirty() -> bool {
+    let rect = {
+        let mut guard = CONSOLE.lock();
+        let Some(c) = guard.as_mut() else {
+            return false;
+        };
+        let Some((x0, y0, x1, y1)) = c.dirty.take() else {
+            return false;
+        };
+        if x0 >= x1 || y0 >= y1 {
+            return false;
+        }
+        (
+            x0 as u32,
+            y0 as u32,
+            (x1 - x0) as u32,
+            (y1 - y0) as u32,
+        )
+    };
+    let (x, y, w, h) = rect;
+    if crate::display::present_rect(x, y, w, h) {
+        true
+    } else {
+        // FIFO busy/full or host not ready: keep the region for the next
+        // event-loop iteration so the update is not lost.
+        let mut guard = CONSOLE.lock();
+        if let Some(c) = guard.as_mut() {
+            c.mark_dirty(x as usize, y as usize, (x + w) as usize, (y + h) as usize);
+        }
+        false
+    }
+}
+
+/// Take over the UEFI GOP linear framebuffer (32bpp RGBX or BGRX).
+pub fn init(base: usize, width: usize, height: usize, stride: usize, is_rgb: bool) {
+    let scale = if width >= 1024 && height >= 600 { 2 } else { 1 };
+    let cols = (width / (8 * scale)).max(1).min(MAX_COLS);
+    let rows = (height / (8 * scale)).max(1).min(MAX_ROWS);
+    let mut console = FbConsole {
+        base: base as *mut u8,
+        width,
+        height,
+        stride,
+        is_rgb,
+        scale,
+        cols,
+        rows,
+        col: 0,
+        row: 0,
+        fg: COLOR_FG,
+        bg: COLOR_BG,
+        view_x: 0,
+        view_y: 0,
+        view_w: width,
+        view_h: height,
+        cells: [[b' '; MAX_COLS]; MAX_ROWS],
+        text_visible: true,
+        cursor_x: (width.saturating_sub(CURSOR_W)) / 2,
+        cursor_y: (height.saturating_sub(CURSOR_H)) / 2,
+        cursor_drawn: false,
+        cursor_bg: [[0; CURSOR_W]; CURSOR_H],
+        dirty: None,
+    };
+    IS_RGB.store(is_rgb, Ordering::Relaxed);
+    SCREEN_W.store(width, Ordering::Relaxed);
+    SCREEN_H.store(height, Ordering::Relaxed);
+    console.clear_screen();
+    console.draw_cursor();
+    CURSOR_X.store(console.cursor_x as i32, Ordering::Relaxed);
+    CURSOR_Y.store(console.cursor_y as i32, Ordering::Relaxed);
+    *CONSOLE.lock() = Some(console);
+}
+
+/// Framebuffer dimensions without taking the console lock (safe in IRQ).
+pub fn screen_size() -> (usize, usize) {
+    (
+        SCREEN_W.load(Ordering::Relaxed),
+        SCREEN_H.load(Ordering::Relaxed),
+    )
+}
+
+/// Reconfigure the console after the video mode was switched at runtime.
+/// The framebuffer base, geometry, stride and pixel format may all change
+/// (for example a GOP mode switch).  The character grid is cleared and the
+/// GUI repaints the whole desktop into the new framebuffer.
+pub fn resize_mode(mode: &crate::display::DisplayMode) -> bool {
+    let width = mode.width;
+    let height = mode.height;
+    if width < 320 || height < 200 || mode.stride < width {
+        return false;
+    }
+    let scale = if width >= 1024 && height >= 600 { 2 } else { 1 };
+    let cols = (width / (8 * scale)).max(1).min(MAX_COLS);
+    let rows = (height / (8 * scale)).max(1).min(MAX_ROWS);
+    let mut guard = CONSOLE.lock();
+    let Some(c) = guard.as_mut() else {
+        return false;
+    };
+    c.base = mode.base as *mut u8;
+    c.width = width;
+    c.height = height;
+    c.stride = mode.stride;
+    c.is_rgb = mode.is_rgb;
+    c.scale = scale;
+    c.cols = cols;
+    c.rows = rows;
+    c.col = 0;
+    c.row = 0;
+    c.view_x = 0;
+    c.view_y = 0;
+    c.view_w = width;
+    c.view_h = height;
+    for r in 0..MAX_ROWS {
+        for col in 0..MAX_COLS {
+            c.cells[r][col] = b' ';
+        }
+    }
+    c.text_visible = false;
+    c.cursor_drawn = false;
+    c.dirty = None;
+    let cx = width.saturating_sub(CURSOR_W) / 2;
+    let cy = height.saturating_sub(CURSOR_H) / 2;
+    c.cursor_x = cx;
+    c.cursor_y = cy;
+    IS_RGB.store(mode.is_rgb, Ordering::Relaxed);
+    SCREEN_W.store(width, Ordering::Relaxed);
+    SCREEN_H.store(height, Ordering::Relaxed);
+    CURSOR_X.store(cx as i32, Ordering::Relaxed);
+    CURSOR_Y.store(cy as i32, Ordering::Relaxed);
+    true
+}
+
+/// Width/height of one character cell (pixels).
+pub fn cell_size() -> (usize, usize) {
+    if let Some(mut guard) = CONSOLE.try_lock() {
+        if let Some(c) = guard.as_mut() {
+            return (8 * c.scale, 8 * c.scale);
+        }
+    }
+    (16, 16)
+}
+
+#[allow(dead_code)] // for the fb_print!/fb_println! macros
+pub fn print(args: fmt::Arguments) {
+    if let Some(console) = CONSOLE.lock().as_mut() {
+        console.with_cursor_hidden(|c| {
+            let _ = fmt::Write::write_fmt(c, args);
+        });
+    }
+}
+
+/// Write an already-formatted string to the framebuffer console.
+pub fn print_str(s: &str) {
+    if let Some(console) = CONSOLE.lock().as_mut() {
+        console.with_cursor_hidden(|c| {
+            let _ = fmt::Write::write_str(c, s);
+        });
+    }
+}
+
+/// Best-effort print that never blocks (safe from panic/exception handlers
+/// that might have interrupted a locked console).
+pub fn try_print(args: fmt::Arguments) -> bool {
+    if let Some(mut guard) = CONSOLE.try_lock() {
+        if let Some(console) = guard.as_mut() {
+            console.with_cursor_hidden(|c| {
+                let _ = fmt::Write::write_fmt(c, args);
+            });
+            return true;
+        }
+    }
+    false
+}
+
+pub fn clear() {
+    if let Some(console) = CONSOLE.lock().as_mut() {
+        console.with_cursor_hidden(|c| c.clear_screen());
+    }
+}
+
+/// Move the software mouse cursor by a relative delta (screen pixels).
+/// Safe to call from an interrupt handler: if the console is busy the
+/// movement is queued and applied by the next print or mouse event.
+pub fn move_cursor(dx: i32, dy: i32) {
+    PENDING_DX.fetch_add(dx, Ordering::Relaxed);
+    PENDING_DY.fetch_add(dy, Ordering::Relaxed);
+    if let Some(mut guard) = CONSOLE.try_lock() {
+        if let Some(console) = guard.as_mut() {
+            console.erase_cursor();
+            console.apply_pending();
+            console.draw_cursor();
+        }
+    }
+}
+
+/// Move the software cursor to an absolute framebuffer pixel position
+/// (used by the absolute vmmouse device). Coalesces: the latest requested
+/// position wins, and if the console is busy the next output applies it.
+pub fn move_cursor_abs(x: usize, y: usize) {
+    ABS_X.store(x as i32, Ordering::Relaxed);
+    ABS_Y.store(y as i32, Ordering::Relaxed);
+    if let Some(mut guard) = CONSOLE.try_lock() {
+        if let Some(console) = guard.as_mut() {
+            console.erase_cursor();
+            console.apply_pending();
+            console.draw_cursor();
+        }
+    }
+}
+
+/// Current cursor position (x, y) in screen pixels.
+pub fn cursor_pos() -> Option<(usize, usize)> {
+    // Flush only when a move is queued. The event loop polls this every
+    // iteration; unconditionally erasing/redrawing the cursor used to dirty
+    // its rectangle and trigger host presents even while completely idle.
+    let pending = ABS_X.load(Ordering::Relaxed) >= 0
+        || PENDING_DX.load(Ordering::Relaxed) != 0
+        || PENDING_DY.load(Ordering::Relaxed) != 0;
+    if pending {
+        if let Some(mut guard) = CONSOLE.try_lock() {
+            if let Some(console) = guard.as_mut() {
+                console.erase_cursor();
+                console.apply_pending();
+                console.draw_cursor();
+            }
+        }
+    }
+    Some((
+        CURSOR_X.load(Ordering::Relaxed) as usize,
+        CURSOR_Y.load(Ordering::Relaxed) as usize,
+    ))
+}
+
+/// True if console text changed since the last call.
+pub fn take_dirty() -> bool {
+    DIRTY.swap(false, Ordering::Relaxed)
+}
+
+pub struct FbInfo {
+    pub width: usize,
+    pub height: usize,
+    pub stride: usize,
+    pub cols: usize,
+    pub rows: usize,
+    pub format: &'static str,
+}
+
+pub fn info() -> Option<FbInfo> {
+    CONSOLE.lock().as_ref().map(|c| FbInfo {
+        width: c.width,
+        height: c.height,
+        stride: c.stride,
+        cols: c.cols,
+        rows: c.rows,
+        format: if c.is_rgb {
+            "UEFI GOP 32bpp RGBX"
+        } else {
+            "UEFI GOP 32bpp BGRX"
+        },
+    })
+}
+
+/// Drawing context for the GUI: holds the console lock, keeps the software
+/// cursor hidden while widgets are painted, and redraws it on drop.
+pub struct Frame {
+    guard: MutexGuard<'static, Option<FbConsole>>,
+}
+
+impl Frame {
+    fn console(&mut self) -> Option<&mut FbConsole> {
+        self.guard.as_mut()
+    }
+
+    /// Fill a rectangle with a 0xRRGGBB colour.
+    pub fn rect(&mut self, x: i32, y: i32, w: i32, h: i32, rgb: u32) {
+        if w <= 0 || h <= 0 {
+            return;
+        }
+        if let Some(c) = self.console() {
+            let x = x.max(0) as usize;
+            let y = y.max(0) as usize;
+            let x2 = (x as i32 + w).min(c.width as i32).max(0) as usize;
+            let y2 = (y as i32 + h).min(c.height as i32).max(0) as usize;
+            c.fill_rect_rgb(x, y, x2.saturating_sub(x), y2.saturating_sub(y), rgb);
+        }
+    }
+
+    /// 1px (or `t`px) outline.
+    pub fn outline(&mut self, x: i32, y: i32, w: i32, h: i32, t: i32, rgb: u32) {
+        self.rect(x, y, w, t, rgb);
+        self.rect(x, y + h - t, w, t, rgb);
+        self.rect(x, y, t, h, rgb);
+        self.rect(x + w - t, y, t, h, rgb);
+    }
+
+    /// Draw a string with a transparent background.
+    pub fn text(&mut self, x: i32, y: i32, s: &str, rgb: u32) {
+        if let Some(c) = self.console() {
+            let fg = c.encode(rgb);
+            let step = (8 * c.scale) as i32;
+            let mut px = x;
+            for ch in s.chars() {
+                if px + step > 0 && (px as usize) < c.width {
+                    c.draw_glyph_at(
+                        px.max(0) as usize,
+                        y.max(0) as usize,
+                        ch,
+                        fg,
+                        None,
+                    );
+                }
+                px += step;
+            }
+        }
+    }
+
+    /// Draw a string with an opaque background, one glyph per cell. Each cell
+    /// is written completely in one pass so the old glyph is overwritten
+    /// without a blank flash (used for live clock updates).
+    pub fn text_bg(&mut self, x: i32, y: i32, s: &str, fg_rgb: u32, bg_rgb: u32) {
+        if let Some(c) = self.console() {
+            let fg = c.encode(fg_rgb);
+            let bg = c.encode(bg_rgb);
+            let step = (8 * c.scale) as i32;
+            let mut px = x;
+            for ch in s.chars() {
+                if px + step > 0 && (px as usize) < c.width {
+                    c.draw_glyph_at(
+                        px.max(0) as usize,
+                        y.max(0) as usize,
+                        ch,
+                        fg,
+                        Some(bg),
+                    );
+                }
+                px += step;
+            }
+        }
+    }
+
+    /// Copy a rectangle of already-painted pixels inside the framebuffer.
+    pub fn copy_rect(&mut self, sx: i32, sy: i32, dx: i32, dy: i32, w: i32, h: i32) {
+        if let Some(c) = self.console() {
+            if w <= 0 || h <= 0 || sx < 0 || sy < 0 || dx < 0 || dy < 0 {
+                return;
+            }
+            let (sx, sy, dx, dy, w, h) = (
+                sx as usize,
+                sy as usize,
+                dx as usize,
+                dy as usize,
+                w as usize,
+                h as usize,
+            );
+            if sx + w > c.width
+                || dx + w > c.width
+                || sy + h > c.height
+                || dy + h > c.height
+            {
+                return;
+            }
+            c.copy_rect(sx, sy, dx, dy, w, h);
+        }
+    }
+
+    /// Copy a rectangular region of already-encoded pixels from an off-screen
+    /// buffer (`src` with row stride `src_stride`) to the framebuffer.
+    pub fn blit(
+        &mut self,
+        dx: i32,
+        dy: i32,
+        src: &[u32],
+        src_stride: usize,
+        sx: usize,
+        sy: usize,
+        w: usize,
+        h: usize,
+    ) {
+        if let Some(c) = self.console() {
+            if dx < 0 || dy < 0 || w == 0 || h == 0 {
+                return;
+            }
+            let (dx, dy) = (dx as usize, dy as usize);
+            if dx + w > c.width
+                || dy + h > c.height
+                || sx + w > src_stride
+                || sy.saturating_add(h).saturating_mul(src_stride) > src.len()
+            {
+                return;
+            }
+            c.mark_dirty(dx, dy, dx + w, dy + h);
+            let base = c.base as *mut u32;
+            for row in 0..h {
+                let dst = unsafe { base.add((dy + row) * c.stride + dx) };
+                let sp = unsafe { src.as_ptr().add((sy + row) * src_stride + sx) };
+                copy_row(dst, sp, w);
+            }
+        }
+    }
+
+    /// Blit an app off-screen buffer to `(dx,dy,dw,dh)`, scaling with
+    /// nearest-neighbour sampling when the destination differs from the
+    /// source rectangle.  Used when a resolution's window viewport is smaller
+    /// than the fixed 1080x500 app canvas.
+    pub fn blit_scaled(
+        &mut self,
+        dx: i32,
+        dy: i32,
+        dw: i32,
+        dh: i32,
+        src: &[u32],
+        src_stride: usize,
+        sx: usize,
+        sy: usize,
+        sw: usize,
+        sh: usize,
+    ) {
+        if dw <= 0 || dh <= 0 || sw == 0 || sh == 0 {
+            return;
+        }
+        if dw as usize == sw && dh as usize == sh {
+            self.blit(dx, dy, src, src_stride, sx, sy, sw, sh);
+            return;
+        }
+        if let Some(c) = self.console() {
+            if dx < 0 || dy < 0 {
+                return;
+            }
+            let (dx, dy) = (dx as usize, dy as usize);
+            let (dw, dh) = (dw as usize, dh as usize);
+            if dx.saturating_add(dw) > c.width
+                || dy.saturating_add(dh) > c.height
+                || sx.saturating_add(sw) > src_stride
+                || sy.saturating_add(sh).saturating_mul(src_stride) > src.len()
+            {
+                return;
+            }
+            c.mark_dirty(dx, dy, dx + dw, dy + dh);
+            let base = c.base as *mut u32;
+            let stride = c.stride;
+            // Bresenham-style fixed-point stepping avoids two integer
+            // divisions per destination pixel (which dominated scaled app
+            // presentation under TCG).
+            let step_x = ((sw as u64) << 32) / (dw as u64);
+            let step_y = ((sh as u64) << 32) / (dh as u64);
+            let mut yacc = 0u64;
+            for row in 0..dh {
+                let syi = sy + (yacc >> 32) as usize;
+                yacc += step_y;
+                let sp = unsafe { src.as_ptr().add(syi * src_stride + sx) };
+                let dst = unsafe { base.add((dy + row) * stride + dx) };
+                let mut xacc = 0u64;
+                for x in 0..dw {
+                    let sxi = (xacc >> 32) as usize;
+                    xacc += step_x;
+                    unsafe { *dst.add(x) = *sp.add(sxi) };
+                }
+            }
+        }
+    }
+
+    /// Set the console text viewport (terminal window client area).
+    pub fn console_viewport(&mut self, x: i32, y: i32, w: i32, h: i32) {
+        if let Some(c) = self.console() {
+            let (cx, cy, cw, ch) = (
+                x.max(0) as usize,
+                y.max(0) as usize,
+                w.max(1) as usize,
+                h.max(1) as usize,
+            );
+            let cols = (cw / (8 * c.scale)).max(1);
+            let rows = (ch / (8 * c.scale)).max(1);
+            if cols != c.cols || rows != c.rows || cx != c.view_x || cy != c.view_y {
+                c.set_viewport(cx, cy, cw, ch);
+            }
+        }
+    }
+
+    /// Repaint the console text grid into the current viewport.
+    pub fn render_console(&mut self) {
+        if let Some(c) = self.console() {
+            c.render_all();
+        }
+    }
+
+    /// Show or hide console text output (terminal window closed). When
+    /// showing, the caller is expected to repaint and call `render_console`.
+    pub fn console_visible(&mut self, visible: bool) {
+        if let Some(c) = self.console() {
+            c.text_visible = visible;
+        }
+    }
+}
+
+impl Drop for Frame {
+    fn drop(&mut self) {
+        if let Some(c) = self.console() {
+            loop {
+                c.apply_pending();
+                c.draw_cursor();
+                let has_pending = PENDING_DX.load(Ordering::Relaxed) != 0
+                    || PENDING_DY.load(Ordering::Relaxed) != 0
+                    || ABS_X.load(Ordering::Relaxed) >= 0;
+                if !has_pending {
+                    break;
+                }
+                c.erase_cursor();
+            }
+        }
+    }
+}
+
+/// Acquire the GUI drawing context (erases the cursor, applies mouse input).
+pub fn frame() -> Frame {
+    let mut guard = CONSOLE.lock();
+    if let Some(c) = guard.as_mut() {
+        c.erase_cursor();
+        c.apply_pending();
+    }
+    Frame { guard }
+}
+
+/// Print to the framebuffer console.
+#[macro_export]
+macro_rules! fb_print {
+    ($($arg:tt)*) => ($crate::fb::print(core::format_args!($($arg)*)));
+}
+
+/// Print to the framebuffer console, with a newline.
+#[macro_export]
+macro_rules! fb_println {
+    () => ($crate::fb::print(core::format_args!("\n")));
+    ($($arg:tt)*) => ($crate::fb::print(core::format_args!("{}\n", core::format_args!($($arg)*))));
+}

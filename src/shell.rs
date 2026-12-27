@@ -1,0 +1,1215 @@
+//! A tiny line-based kernel shell with command history and Tab completion.
+
+use core::sync::atomic::{AtomicU64, Ordering};
+use crate::interrupts::TIMER_HZ;
+use crate::keyboard::{KEY_DOWN, KEY_UP};
+use crate::{kprint, kprintln};
+use spin::Mutex;
+
+/// Print the shell prompt, including the current RSFS directory.
+fn print_prompt_now() {
+    match crate::rsfs::cwd_path() {
+        Ok(p) if p != "/" => kprint!("rustos{}> ", p),
+        _ => kprint!("rustos> "),
+    }
+}
+const LINE_MAX: usize = 128;
+const HISTORY_MAX: usize = 16;
+const TAB_WIDTH: usize = 4;
+
+/// Command names in alphabetical order (used for Tab completion).
+const COMMANDS: [&str; 38] = [
+    "append",
+    "cat",
+    "cd",
+    "clear",
+    "cp",
+    "cpu",
+    "crash",
+    "date",
+    "df",
+    "disk",
+    "echo",
+    "format",
+    "fsck",
+    "halt",
+    "help",
+    "history",
+    "info",
+    "ls",
+    "mem",
+    "memmap",
+    "mkdir",
+    "mkfs",
+    "mv",
+    "pwd",
+    "reboot",
+    "res",
+    "resolution",
+    "rm",
+    "rmdir",
+    "save",
+    "settime",
+    "shutdown",
+    "sleep",
+    "stat",
+    "ticks",
+    "time",
+    "touch",
+    "uptime",
+];
+
+/// A `save` waiting for the user to confirm overwriting an existing file.
+struct PendingSave {
+    name: [u8; 128],
+    name_len: usize,
+    data: [u8; LINE_MAX],
+    data_len: usize,
+}
+
+static PENDING_SAVE: Mutex<Option<PendingSave>> = Mutex::new(None);
+
+fn pending_save() -> bool {
+    PENDING_SAVE.lock().is_some()
+}
+
+pub static TOTAL_RAM: AtomicU64 = AtomicU64::new(0);
+pub static USABLE_RAM: AtomicU64 = AtomicU64::new(0);
+pub static MAP_ENTRIES: AtomicU64 = AtomicU64::new(0);
+
+struct History {
+    entries: [[u8; LINE_MAX]; HISTORY_MAX],
+    lens: [usize; HISTORY_MAX],
+    count: usize,
+}
+
+impl History {
+    const fn new() -> Self {
+        History {
+            entries: [[0; LINE_MAX]; HISTORY_MAX],
+            lens: [0; HISTORY_MAX],
+            count: 0,
+        }
+    }
+
+    fn push(&mut self, line: &[u8]) {
+        if line.is_empty() {
+            return;
+        }
+        // Skip consecutive duplicates.
+        if self.count > 0 {
+            let last = self.count - 1;
+            if &self.entries[last][..self.lens[last]] == line {
+                return;
+            }
+        }
+        if self.count == HISTORY_MAX {
+            for i in 1..HISTORY_MAX {
+                self.entries[i - 1] = self.entries[i];
+                self.lens[i - 1] = self.lens[i];
+            }
+            self.count -= 1;
+        }
+        let n = line.len().min(LINE_MAX);
+        self.entries[self.count][..n].copy_from_slice(&line[..n]);
+        self.lens[self.count] = n;
+        self.count += 1;
+    }
+
+    fn get(&self, i: usize) -> &[u8] {
+        &self.entries[i][..self.lens[i]]
+    }
+}
+
+/// Interactive shell line editor state. Driven byte-by-byte by the GUI event
+/// loop (`feed`) or by dock buttons (`submit`).
+pub struct Shell {
+    buf: [u8; LINE_MAX],
+    len: usize,
+    history: History,
+    hist_pos: usize, // history.count means "editing a fresh line"
+    draft: [u8; LINE_MAX],
+    draft_len: usize,
+    esc_state: u8, // 0: none, 1: got ESC, 2: got ESC [
+}
+
+impl Shell {
+    pub const fn new() -> Self {
+        Shell {
+            buf: [0; LINE_MAX],
+            len: 0,
+            history: History::new(),
+            hist_pos: 0,
+            draft: [0; LINE_MAX],
+            draft_len: 0,
+            esc_state: 0,
+        }
+    }
+
+    pub fn print_prompt(&self) {
+        print_prompt_now();
+    }
+
+    fn reset_line(&mut self) {
+        self.len = 0;
+        self.draft_len = 0;
+        self.hist_pos = self.history.count;
+    }
+
+    /// Feed one byte from the PS/2 keyboard or serial console.
+    pub fn feed(&mut self, mut c: u8) {
+        // Interpret ESC [ A / ESC [ B from serial terminals as Up / Down.
+        if self.esc_state != 0 {
+            if self.esc_state == 1 {
+                if c == b'[' {
+                    self.esc_state = 2;
+                    return;
+                }
+                self.esc_state = 0;
+            } else {
+                self.esc_state = 0;
+                c = match c {
+                    b'A' => KEY_UP,
+                    b'B' => KEY_DOWN,
+                    _ => return,
+                };
+            }
+        }
+        if c == 0x1B {
+            self.esc_state = 1;
+            return;
+        }
+
+        match c {
+            b'\r' | b'\n' => {
+                kprint!("\n");
+                let mut line = [0u8; LINE_MAX];
+                let n = self.len;
+                line[..n].copy_from_slice(&self.buf[..n]);
+                self.reset_line();
+                if let Ok(s) = core::str::from_utf8(&line[..n]) {
+                    if !s.trim().is_empty() && !pending_save() {
+                        self.history.push(s.as_bytes());
+                    }
+                    execute(s, &self.history);
+                }
+                if !pending_save() {
+                    self.print_prompt();
+                }
+            }
+            // Backspace / DEL
+            0x08 | 0x7F => {
+                if self.len > 0 {
+                    self.len -= 1;
+                    kprint!("\x08 \x08");
+                }
+            }
+            // Ctrl+C: discard the current line and any pending overwrite.
+            0x03 => {
+                *PENDING_SAVE.lock() = None;
+                self.reset_line();
+                kprint!("^C\n");
+                self.print_prompt();
+            }
+            KEY_UP => {
+                history_up(
+                    &self.history,
+                    &mut self.hist_pos,
+                    &mut self.buf,
+                    &mut self.len,
+                    &mut self.draft,
+                    &mut self.draft_len,
+                );
+            }
+            KEY_DOWN => {
+                history_down(
+                    &self.history,
+                    &mut self.hist_pos,
+                    &mut self.buf,
+                    &mut self.len,
+                    &self.draft,
+                    self.draft_len,
+                );
+            }
+            b'\t' => handle_tab(&mut self.buf, &mut self.len),
+            b if (0x20..0x7F).contains(&b) => {
+                if self.len < LINE_MAX {
+                    self.buf[self.len] = b;
+                    self.len += 1;
+                    kprint!("{}", b as char);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Run a complete command line as if it had been typed and submitted
+    /// (used by GUI buttons). The prompt is already on screen, so erase any
+    /// partially typed input and type the command after it.
+    pub fn submit(&mut self, line: &str) {
+        for _ in 0..self.len {
+            kprint!("\x08 \x08");
+        }
+        self.reset_line();
+        kprint!("{}\n", line);
+        if !line.trim().is_empty() && !pending_save() {
+            self.history.push(line.as_bytes());
+        }
+        execute(line, &self.history);
+        if !pending_save() {
+            self.print_prompt();
+        }
+    }
+}
+
+pub fn run() -> ! {
+    let mut shell = Shell::new();
+    shell.print_prompt();
+    crate::gui::run(&mut shell)
+}
+
+/// Replace the current line on screen with `new_line` (cursor redraw).
+fn replace_line(buf: &mut [u8; LINE_MAX], len: &mut usize, new_line: &[u8]) {
+    for _ in 0..*len {
+        kprint!("\x08 \x08");
+    }
+    let n = new_line.len().min(LINE_MAX);
+    buf[..n].copy_from_slice(&new_line[..n]);
+    *len = n;
+    if let Ok(s) = core::str::from_utf8(&buf[..n]) {
+        kprint!("{}", s);
+    }
+}
+
+fn history_up(
+    history: &History,
+    hist_pos: &mut usize,
+    buf: &mut [u8; LINE_MAX],
+    len: &mut usize,
+    draft: &mut [u8; LINE_MAX],
+    draft_len: &mut usize,
+) {
+    if *hist_pos == 0 {
+        return;
+    }
+    if *hist_pos == history.count {
+        // Save the line being edited so Down can bring it back.
+        *draft_len = *len;
+        draft[..*len].copy_from_slice(&buf[..*len]);
+    }
+    *hist_pos -= 1;
+    replace_line(buf, len, history.get(*hist_pos));
+}
+
+fn history_down(
+    history: &History,
+    hist_pos: &mut usize,
+    buf: &mut [u8; LINE_MAX],
+    len: &mut usize,
+    draft: &[u8; LINE_MAX],
+    draft_len: usize,
+) {
+    if *hist_pos >= history.count {
+        return;
+    }
+    *hist_pos += 1;
+    if *hist_pos == history.count {
+        replace_line(buf, len, &draft[..draft_len]);
+    } else {
+        replace_line(buf, len, history.get(*hist_pos));
+    }
+}
+
+fn append_bytes(buf: &mut [u8; LINE_MAX], len: &mut usize, bytes: &[u8]) {
+    for &b in bytes {
+        if *len >= LINE_MAX {
+            break;
+        }
+        buf[*len] = b;
+        *len += 1;
+        kprint!("{}", b as char);
+    }
+}
+
+/// Plain Tab behaviour: insert spaces to the next tab stop.
+fn insert_tab(buf: &mut [u8; LINE_MAX], len: &mut usize) {
+    let mut added = 0;
+    while added < TAB_WIDTH && *len < LINE_MAX {
+        buf[*len] = b' ';
+        *len += 1;
+        added += 1;
+        kprint!(" ");
+    }
+}
+
+fn handle_tab(buf: &mut [u8; LINE_MAX], len: &mut usize) {
+    // Empty line (or already past the command name): plain tab.
+    if *len == 0 {
+        insert_tab(buf, len);
+        return;
+    }
+    let prefix = match core::str::from_utf8(&buf[..*len]) {
+        Ok(s) => s,
+        Err(_) => return,
+    };
+    if prefix.bytes().any(|b| b.is_ascii_whitespace()) {
+        insert_tab(buf, len);
+        return;
+    }
+
+    // Complete the command name.
+    let mut matches: alloc::vec::Vec<&str> = alloc::vec::Vec::new();
+    for &cmd in crate::coreutils::COMMAND_NAMES {
+        if cmd.starts_with(prefix) {
+            matches.push(cmd);
+        }
+    }
+    for &cmd in COMMANDS.iter() {
+        if cmd.starts_with(prefix) && !matches.contains(&cmd) {
+            matches.push(cmd);
+        }
+    }
+    matches.sort_unstable();
+    let n = matches.len();
+    if n == 0 {
+        return;
+    }
+
+    if n == 1 {
+        // Unique match: complete the name and append a separating space.
+        let cmd = matches[0].as_bytes();
+        append_bytes(buf, len, &cmd[*len..]);
+        append_bytes(buf, len, b" ");
+        return;
+    }
+
+    // Several matches: extend to the longest common prefix.
+    let first = matches[0].as_bytes();
+    let mut lcp = first.len();
+    for &m in matches[1..n].iter() {
+        let mb = m.as_bytes();
+        let mut k = 0;
+        while k < lcp && k < mb.len() && first[k] == mb[k] {
+            k += 1;
+        }
+        lcp = k;
+    }
+    if lcp > *len {
+        append_bytes(buf, len, &first[*len..lcp]);
+        return;
+    }
+
+    // Ambiguous: list the candidates on a new line, then redraw the prompt.
+    kprint!("\n");
+    for i in 0..n {
+        if i > 0 {
+            kprint!("  ");
+        }
+        kprint!("{}", matches[i]);
+    }
+    kprint!("\n");
+    print_prompt_now();
+    kprint!("{}", prefix);
+}
+
+fn parse_ymd(s: &str) -> Option<(u16, u8, u8)> {
+    let mut it = s.split('-');
+    let y = it.next()?.parse::<u16>().ok()?;
+    let m = it.next()?.parse::<u8>().ok()?;
+    let d = it.next()?.parse::<u8>().ok()?;
+    if it.next().is_some() {
+        return None;
+    }
+    Some((y, m, d))
+}
+
+fn parse_hms(s: &str) -> Option<(u8, u8, u8)> {
+    let mut it = s.split(':');
+    let h = it.next()?.parse::<u8>().ok()?;
+    let m = it.next()?.parse::<u8>().ok()?;
+    let sec = it.next()?.parse::<u8>().ok()?;
+    if it.next().is_some() || h > 23 || m > 59 || sec > 59 {
+        return None;
+    }
+    Some((h, m, sec))
+}
+
+/// Parse `YYYY-MM-DD HH:MM:SS` or `HH:MM:SS` (keeping the current date).
+fn parse_time_spec(spec: &str) -> Option<crate::rtc::DateTime> {
+    let mut it = spec.split_whitespace();
+    let first = it.next()?;
+    let second = it.next();
+    if it.next().is_some() {
+        return None;
+    }
+    if let Some(ts) = second {
+        let (year, month, day) = parse_ymd(first)?;
+        let (hour, minute, second) = parse_hms(ts)?;
+        let t = crate::rtc::DateTime {
+            year,
+            month,
+            day,
+            hour,
+            minute,
+            second,
+        };
+        if crate::rtc::valid(&t) {
+            Some(t)
+        } else {
+            None
+        }
+    } else {
+        let (hour, minute, second) = parse_hms(first)?;
+        let now = crate::rtc::now()?;
+        Some(crate::rtc::DateTime {
+            year: now.year,
+            month: now.month,
+            day: now.day,
+            hour,
+            minute,
+            second,
+        })
+    }
+}
+
+fn set_clock_command(spec: &str) {
+    let spec = spec.trim();
+    if spec.is_empty() {
+        kprintln!("usage: settime YYYY-MM-DD HH:MM:SS | HH:MM:SS");
+        return;
+    }
+    let Some(t) = parse_time_spec(spec) else {
+        kprintln!("time: invalid date/time '{}'", spec);
+        kprintln!("usage: settime YYYY-MM-DD HH:MM:SS | HH:MM:SS");
+        return;
+    };
+    if crate::rtc::set(t) {
+        kprintln!(
+            "clock set: {:04}-{:02}-{:02} {:02}:{:02}:{:02} UTC",
+            t.year,
+            t.month,
+            t.day,
+            t.hour,
+            t.minute,
+            t.second
+        );
+    } else {
+        kprintln!("time: failed to set the RTC clock");
+    }
+}
+
+fn split_pipeline(line: &str) -> alloc::vec::Vec<&str> {
+    let mut stages = alloc::vec::Vec::new();
+    let bytes = line.as_bytes();
+    let mut start = 0usize;
+    let mut quote = 0u8;
+    let mut escaped = false;
+    for (i, &b) in bytes.iter().enumerate() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if quote != b'\'' && b == b'\\' {
+            escaped = true;
+        } else if quote == 0 && (b == b'\'' || b == b'"') {
+            quote = b;
+        } else if quote != 0 && b == quote {
+            quote = 0;
+        } else if quote == 0 && b == b'|' {
+            stages.push(line[start..i].trim());
+            start = i + 1;
+        }
+    }
+    stages.push(line[start..].trim());
+    stages
+}
+
+fn execute(line: &str, history: &History) {
+    let stages = split_pipeline(line.trim());
+    if stages.len() <= 1 {
+        execute_single(line, history);
+        return;
+    }
+    if stages.iter().any(|s| s.is_empty()) {
+        kprintln!("shell: empty command in pipeline");
+        return;
+    }
+
+    let mut input: Option<alloc::vec::Vec<u8>> = None;
+    for (i, stage) in stages.iter().enumerate() {
+        crate::coreutils::set_pipe_input(input.take());
+        if i + 1 < stages.len() {
+            crate::begin_console_capture();
+            execute_single(stage, history);
+            input = Some(crate::end_console_capture());
+        } else {
+            execute_single(stage, history);
+        }
+    }
+    crate::coreutils::set_pipe_input(None);
+}
+
+fn execute_single(line: &str, history: &History) {
+    let line = line.trim();
+
+    // Answer a pending overwrite confirmation before parsing a command.
+    let pending = PENDING_SAVE.lock().take();
+    if let Some(p) = pending {
+        let name = core::str::from_utf8(&p.name[..p.name_len]).unwrap_or("?");
+        let data = &p.data[..p.data_len];
+        if line.eq_ignore_ascii_case("y") || line.eq_ignore_ascii_case("yes") {
+            match crate::rsfs::write_file(name, data) {
+                Ok(()) => kprintln!("saved {} ({} bytes)", name, data.len()),
+                Err(e) => kprintln!("save: {}: {}", name, e.message()),
+            }
+        } else {
+            kprintln!("save: cancelled ({} unchanged)", name);
+        }
+        return;
+    }
+
+    if line.is_empty() {
+        return;
+    }
+
+    let (cmd, rest) = match line.find(char::is_whitespace) {
+        Some(i) => (&line[..i], line[i..].trim()),
+        None => (line, ""),
+    };
+
+    // Route coreutils names before the legacy built-ins so commands already
+    // present in coreutils use their GNU-style implementation and options.
+    if crate::coreutils::dispatch(cmd, rest) {
+        return;
+    }
+
+    match cmd {
+        "help" => {
+            kprintln!("commands:");
+            kprintln!("  help      show this help");
+            kprintln!("  clear     clear the screen");
+            kprintln!("  echo TXT  print TXT");
+            kprintln!("  info      system, CPU, framebuffer and cursor info");
+            kprintln!("  mem       UEFI memory map summary");
+            kprintln!("  memmap    detailed UEFI memory map");
+            kprintln!("  cpu       CPUID vendor/brand/features");
+            kprintln!("  disk      ATA IDENTIFY (primary master)");
+            kprintln!("  date      show RTC date/time (UTC)");
+            kprintln!("  date set YYYY-MM-DD HH:MM:SS   set the CMOS RTC clock");
+            kprintln!("  settime YYYY-MM-DD HH:MM:SS    set the clock (or HH:MM:SS only)");
+            kprintln!("  time      alias of date");
+            kprintln!("  res       show current resolution and available modes");
+            kprintln!("  res WxH   switch resolution (presets or custom 640x480..8192x8192;");
+            kprintln!("            ex: 800x600 1024x768 1280x720 1360x768 1920x1080 2560x1440 3840x2160)");
+            kprintln!("  ls [PATH] list files/folders in RSFS (default: current folder)");
+            kprintln!("  cd PATH   change current folder (., .., /a/b supported)");
+            kprintln!("  pwd       show current folder path");
+            kprintln!("  mkdir [-p] PATH   create a folder (-p creates parents)");
+            kprintln!("  rmdir PATH   remove an empty folder");
+            kprintln!("  cat PATH  print a file from RSFS");
+            kprintln!("  save PATH TEXT...   create an RSFS file (asks before overwrite)");
+            kprintln!("  append PATH TEXT... append text to an RSFS file");
+            kprintln!("  rm PATH   delete a file from RSFS");
+            kprintln!("  touch PATH   create an empty file if missing");
+            kprintln!("  cp SRC DST   copy a file (DST folder = keep name; file overwritten)");
+            kprintln!("  mv SRC DST   move/rename a file or folder (DST folder = move inside)");
+            kprintln!("  stat PATH    show type, size, blocks and timestamp");
+            kprintln!("  df        show RSFS disk usage");
+            kprintln!("  fsck      check RSFS chains, sizes and leaks");
+            kprintln!("  format    format RSFS (erases all files)");
+            kprintln!("  mkfs      alias for format (erases all files)");
+            kprintln!("  ticks     timer ticks since boot");
+            kprintln!("  uptime    time since boot");
+            kprintln!("  sleep N   wait N seconds (0..60) using PIT ticks");
+            kprintln!("  history   show command history");
+            kprintln!("  pipes     connect commands with '|', e.g. echo hello | wc");
+            kprintln!("  reboot    reset the machine (ACPI/8042 reset)");
+            kprintln!("  shutdown [-now]  power off via ACPI S5");
+            kprintln!("  halt      halt the CPU");
+            kprintln!("  crash     trigger a kernel panic (demo)");
+            kprintln!("  coreutils: {}", crate::coreutils::COMMAND_NAMES.join(" "));
+            kprintln!("  Up/Down   browse command history; Tab completes commands");
+            kprintln!("  mouse     dock apps: Terminal Files Paint Clock Monitor Snake");
+            kprintln!("            click a dock app to open/switch/hide it; drag the");
+            kprintln!("            title bar; close [X] (dock button reopens it)");
+            kprintln!("  files     Files app: click/Enter opens folders, toolbar or");
+            kprintln!("            Ctrl+C/X/V copies, cuts and pastes; Ctrl+R refreshes");
+            kprintln!("            Paint > Save BMP opens a save dialog: choose folder,");
+            kprintln!("            create a folder, and type the file name (arrows/Enter)");
+        }
+        "clear" => crate::fb::clear(),
+        "echo" => kprintln!("{}", rest),
+        "info" => {
+            kprintln!("RustOS v0.3  (x86_64, UEFI -> kernel)");
+            kprintln!("language    : Rust (nightly, no_std) + inline asm I/O");
+            if let Some(i) = crate::fb::info() {
+                kprintln!(
+                    "framebuffer : {}x{} stride {} {} ({}x{} chars)",
+                    i.width, i.height, i.stride, i.format, i.cols, i.rows
+                );
+            }
+            kprintln!(
+                "display     : {} runtime modes ({})",
+                crate::display::backend_name(),
+                if crate::display::keeps_boot_services() {
+                    "UEFI Boot Services retained"
+                } else {
+                    "UEFI Boot Services exited"
+                }
+            );
+            let c = crate::cpu::probe();
+            kprintln!("cpu         : {} {}", c.vendor_str(), c.brand_str());
+            kprintln!("timer       : PIT {} Hz, {} ticks", TIMER_HZ, ticks());
+            kprintln!("interrupts  : {}", if x86_64::instructions::interrupts::are_enabled() { "enabled" } else { "disabled" });
+            kprintln!("kb irqs     : {}", crate::interrupts::KB_IRQS.load(Ordering::Relaxed));
+            kprintln!(
+                "mouse       : {} irqs, {} packets, buttons {:#05b}",
+                crate::mouse::MOUSE_IRQS.load(Ordering::Relaxed),
+                crate::mouse::MOUSE_PACKETS.load(Ordering::Relaxed),
+                crate::mouse::BUTTONS.load(Ordering::Relaxed)
+            );
+            if crate::vmmouse::enabled() {
+                kprintln!(
+                    "mouse mode  : vmmouse absolute ({} packets), IRQ12 + backdoor 0x5658",
+                    crate::vmmouse::VMMOUSE_PACKETS.load(Ordering::Relaxed)
+                );
+            } else {
+                kprintln!("mouse mode  : PS/2 relative 3-byte packets (IRQ12)");
+            }
+            if let Some((cx, cy)) = crate::fb::cursor_pos() {
+                kprintln!("cursor      : ({}, {})", cx, cy);
+            }
+            kprintln!("heap        : {} KiB", crate::allocator::HEAP_SIZE / 1024);
+        }
+        "mem" => {
+            let usable = USABLE_RAM.load(Ordering::Relaxed);
+            let top = TOTAL_RAM.load(Ordering::Relaxed);
+            kprintln!("memory map entries : {}", MAP_ENTRIES.load(Ordering::Relaxed));
+            kprintln!("conventional RAM   : {} MiB ({} bytes)", usable / (1024 * 1024), usable);
+            kprintln!("total RAM regions  : {} MiB", top / (1024 * 1024));
+            kprintln!("kernel heap        : {} KiB", crate::allocator::HEAP_SIZE / 1024);
+        }
+        "memmap" => {
+            let total = MAP_ENTRIES.load(Ordering::Relaxed);
+            kprintln!("UEFI memory map ({} entries captured at ExitBootServices):", total);
+            kprintln!("  #  base                pages       size                type");
+            let mut shown = 0u64;
+            crate::memmap_for_each(|i, e| {
+                shown += 1;
+                let size = e.pages.saturating_mul(4096);
+                kprintln!(
+                    " {:2}  {:#018x}  {:10}  {:#018x}  {} ({})",
+                    i,
+                    e.base,
+                    e.pages,
+                    size,
+                    e.ty,
+                    crate::mem_type_name(e.ty)
+                );
+            });
+            if total > shown {
+                kprintln!("  ... ({} more entries truncated)", total - shown);
+            }
+        }
+        "cpu" => {
+            let c = crate::cpu::probe();
+            kprintln!("vendor      : {}", c.vendor_str());
+            let brand = c.brand_str();
+            kprintln!("brand       : {}", if brand.is_empty() { "(not reported)" } else { brand });
+            kprintln!("family/model/stepping : {} / {} / {}", c.family, c.model, c.stepping);
+            kprintln!("cpuid leaves : base {:#x}, ext {:#x}", c.max_leaf, c.max_ext_leaf);
+            kprintln!("features    : long-mode={} sse={} sse2={} sse3={}",
+                on_off(c.long_mode), on_off(c.sse), on_off(c.sse2), on_off(c.sse3));
+            kprintln!("              ssse3={} sse4.1={} sse4.2={} avx={}",
+                on_off(c.ssse3), on_off(c.sse41), on_off(c.sse42), on_off(c.avx));
+            if c.hypervisor {
+                kprintln!("hypervisor  : {} (signature {:#010x})", c.hv_vendor_str(), c.hv_signature);
+            } else {
+                kprintln!("hypervisor  : none (bare metal)");
+            }
+        }
+        "disk" => {
+            let d = crate::ata::probe_primary_master();
+            if !d.present {
+                kprintln!("primary master (0x1F0): no drive detected");
+            } else if d.is_atapi {
+                kprintln!("primary master (0x1F0): ATAPI device (not an ATA disk)");
+            } else {
+                let secs = d.sectors();
+                kprintln!("primary master (ATA PIO, 0x1F0, bus mastering off):");
+                kprintln!("  model   : {}", d.model_str());
+                kprintln!("  serial  : {}", d.serial_str());
+                kprintln!("  sectors : {} ({} MiB)", secs, secs / 2048);
+                kprintln!("  LBA28   : {} ({} sectors)", on_off(d.lba), d.sectors28);
+                kprintln!("  LBA48   : {} ({} sectors)", on_off(d.lba48), d.sectors48);
+                kprintln!("  DMA     : {}", on_off(d.dma));
+            }
+        }
+        "date" | "time" => {
+            let arg = rest.trim();
+            if arg.is_empty() {
+                match crate::rtc::now() {
+                    Some(t) => kprintln!(
+                        "{:04}-{:02}-{:02} {:02}:{:02}:{:02} UTC (CMOS RTC)",
+                        t.year, t.month, t.day, t.hour, t.minute, t.second
+                    ),
+                    None => kprintln!("date: RTC read failed"),
+                }
+            } else if arg == "set" || arg.starts_with("set ") {
+                set_clock_command(arg[3..].trim());
+            } else {
+                kprintln!("usage: date [set YYYY-MM-DD HH:MM:SS]");
+            }
+        }
+        "settime" => set_clock_command(rest),
+        "res" | "resolution" => {
+            if rest.is_empty() {
+                let (w, h) = crate::fb::screen_size();
+                kprintln!(
+                    "current resolution: {}x{} ({})",
+                    w,
+                    h,
+                    crate::display::backend_name()
+                );
+                kprintln!("available modes:");
+                let modes = crate::display::available_modes();
+                if modes.is_empty() {
+                    kprintln!("  (none reported)");
+                } else {
+                    use core::fmt::Write as _;
+                    let mut line = alloc::string::String::new();
+                    for (i, &(mw, mh)) in modes.iter().enumerate() {
+                        let _ = write!(line, "{:>5}x{:<5}", mw, mh);
+                        if (i + 1) % 4 == 0 || i + 1 == modes.len() {
+                            kprintln!("  {}", line);
+                            line.clear();
+                        } else {
+                            line.push_str("  ");
+                        }
+                    }
+                }
+                kprintln!("{}", crate::display::custom_mode_hint());
+            } else if let Some((w, h)) = crate::display::parse_mode(rest) {
+                match crate::display::check_mode(w, h) {
+                    Ok(()) => {
+                        let (cw, ch) = crate::fb::screen_size();
+                        if (cw as u32, ch as u32) == (w, h) {
+                            kprintln!("res: already {}x{}", w, h);
+                        } else {
+                            crate::display::request(w, h);
+                            kprintln!("res: switching to {}x{}...", w, h);
+                        }
+                    }
+                    Err(e) => kprintln!("res: {}x{}: {}", w, h, e),
+                }
+            } else {
+                kprintln!("usage: res [WxH]  e.g. res 1920x1080, res 1360x768 (run 'res' for modes)");
+            }
+        }
+        "ls" => {
+            let mut print_entry = |e: &crate::rsfs::FileInfo| {
+                if e.is_dir {
+                    kprintln!(
+                        "{:>8}  {:04}-{:02}-{:02} {:02}:{:02}  {}/",
+                        "<DIR>", e.year, e.month, e.day, e.hour, e.minute, e.name_str()
+                    );
+                } else {
+                    kprintln!(
+                        "{:8}  {:04}-{:02}-{:02} {:02}:{:02}  {}",
+                        e.size, e.year, e.month, e.day, e.hour, e.minute, e.name_str()
+                    );
+                }
+            };
+            let res = if rest.is_empty() {
+                crate::rsfs::list(&mut print_entry)
+            } else {
+                crate::rsfs::list_path(rest, &mut print_entry)
+            };
+            match res {
+                Ok(0) => kprintln!("(empty folder)"),
+                Ok(_) => {}
+                Err(e) => kprintln!("ls: {}: {}", rest, e.message()),
+            }
+        }
+        "cd" => {
+            let target = if rest.is_empty() { "/" } else { rest };
+            match crate::rsfs::cd(target) {
+                Ok(()) => match crate::rsfs::cwd_path() {
+                    Ok(p) => kprintln!("{}", p),
+                    Err(_) => {}
+                },
+                Err(e) => kprintln!("cd: {}: {}", target, e.message()),
+            }
+        }
+        "pwd" => match crate::rsfs::cwd_path() {
+            Ok(p) => kprintln!("{}", p),
+            Err(e) => kprintln!("pwd: {}", e.message()),
+        },
+        "mkdir" => {
+            if rest.is_empty() {
+                kprintln!("usage: mkdir [-p] PATH");
+                return;
+            }
+            let (parents, path) = if let Some(p) = rest.strip_prefix("-p ") {
+                (true, p.trim())
+            } else {
+                (false, rest)
+            };
+            if path.is_empty() {
+                kprintln!("usage: mkdir [-p] PATH");
+                return;
+            }
+            let res = if parents {
+                crate::rsfs::mkdir_all(path).map(|_| ())
+            } else {
+                crate::rsfs::mkdir(path).map(|_| ())
+            };
+            match res {
+                Ok(()) => kprintln!("created folder {}", path),
+                Err(e) => kprintln!("mkdir: {}: {}", path, e.message()),
+            }
+        }
+        "rmdir" => {
+            if rest.is_empty() {
+                kprintln!("usage: rmdir PATH");
+                return;
+            }
+            match crate::rsfs::rmdir(rest) {
+                Ok(()) => kprintln!("removed folder {}", rest),
+                Err(e) => kprintln!("rmdir: {}: {}", rest, e.message()),
+            }
+        }
+        "cat" => {
+            if rest.is_empty() {
+                kprintln!("usage: cat NAME");
+                return;
+            }
+            let mut last = b'\n';
+            match crate::rsfs::read_with(rest, |chunk| {
+                if let Some(&b) = chunk.last() {
+                    last = b;
+                }
+                match core::str::from_utf8(chunk) {
+                    Ok(s) => kprint!("{}", s),
+                    Err(_) => {
+                        for &b in chunk {
+                            if (0x20..0x7F).contains(&b) || b == b'\n' || b == b'\r' || b == b'\t' {
+                                kprint!("{}", b as char);
+                            } else {
+                                kprint!("?");
+                            }
+                        }
+                    }
+                }
+            }) {
+                Ok(size) => {
+                    if size > 0 && last != b'\n' {
+                        kprintln!();
+                    }
+                }
+                Err(e) => kprintln!("cat: {}: {}", rest, e.message()),
+            }
+        }
+        "save" => {
+            if rest.is_empty() {
+                kprintln!("usage: save PATH [TEXT...]");
+                return;
+            }
+            let (name, content) = match rest.find(char::is_whitespace) {
+                Some(i) => (&rest[..i], &rest[i + 1..]),
+                None => (rest, ""),
+            };
+            match crate::rsfs::stat(name) {
+                Ok((info, _)) => {
+                    if info.is_dir {
+                        kprintln!("save: {}: is a directory", name);
+                        return;
+                    }
+                    let nb = name.as_bytes();
+                    let cb = content.as_bytes();
+                    if nb.len() > 127 || cb.len() >= LINE_MAX {
+                        kprintln!("save: {}: path or content too long", name);
+                        return;
+                    }
+                    let mut p = PendingSave {
+                        name: [0; 128],
+                        name_len: nb.len(),
+                        data: [0; LINE_MAX],
+                        data_len: cb.len(),
+                    };
+                    p.name[..nb.len()].copy_from_slice(nb);
+                    p.data[..cb.len()].copy_from_slice(cb);
+                    *PENDING_SAVE.lock() = Some(p);
+                    kprint!("save: {} already exists. Overwrite? [y/N] ", name);
+                }
+                Err(crate::rsfs::FsError::NotFound) => {
+                    match crate::rsfs::write_file(name, content.as_bytes()) {
+                        Ok(()) => kprintln!("saved {} ({} bytes)", name, content.len()),
+                        Err(e) => kprintln!("save: {}: {}", name, e.message()),
+                    }
+                }
+                Err(e) => kprintln!("save: {}: {}", name, e.message()),
+            }
+        }
+        "append" => {
+            if rest.is_empty() {
+                kprintln!("usage: append NAME TEXT...");
+                return;
+            }
+            let (name, content) = match rest.find(char::is_whitespace) {
+                Some(i) => (&rest[..i], &rest[i + 1..]),
+                None => (rest, ""),
+            };
+            let mut data = match crate::rsfs::read_vec(name) {
+                Ok(v) => v,
+                Err(crate::rsfs::FsError::NotFound) => alloc::vec::Vec::new(),
+                Err(e) => {
+                    kprintln!("append: {}: {}", name, e.message());
+                    return;
+                }
+            };
+            data.extend_from_slice(content.as_bytes());
+            match crate::rsfs::write_file(name, &data) {
+                Ok(()) => kprintln!("appended {} ({} bytes total)", name, data.len()),
+                Err(e) => kprintln!("append: {}: {}", name, e.message()),
+            }
+        }
+        "rm" => {
+            if rest.is_empty() {
+                kprintln!("usage: rm NAME");
+                return;
+            }
+            match crate::rsfs::delete(rest) {
+                Ok(()) => kprintln!("removed {}", rest),
+                Err(e) => kprintln!("rm: {}: {}", rest, e.message()),
+            }
+        }
+        "touch" => {
+            if rest.is_empty() {
+                kprintln!("usage: touch NAME");
+                return;
+            }
+            if rest.contains(char::is_whitespace) {
+                kprintln!("usage: touch NAME");
+                return;
+            }
+            match crate::rsfs::stat(rest) {
+                Ok(_) => kprintln!("touched {} (already exists)", rest),
+                Err(crate::rsfs::FsError::NotFound) => match crate::rsfs::write_file(rest, b"") {
+                    Ok(()) => kprintln!("created {} (0 bytes)", rest),
+                    Err(e) => kprintln!("touch: {}: {}", rest, e.message()),
+                },
+                Err(e) => kprintln!("touch: {}: {}", rest, e.message()),
+            }
+        }
+        "cp" => {
+            let mut args = rest.split_whitespace();
+            let (src, dst) = match (args.next(), args.next(), args.next()) {
+                (Some(s), Some(d), None) => (s, d),
+                _ => {
+                    kprintln!("usage: cp SRC DST");
+                    return;
+                }
+            };
+            let src_info = crate::rsfs::stat(src);
+            match crate::rsfs::copy_file(src, dst) {
+                Ok(()) => match src_info {
+                    Ok((i, b)) => kprintln!(
+                        "copied {} -> {} ({} bytes, {} blocks)",
+                        src, dst, i.size, b
+                    ),
+                    Err(_) => kprintln!("copied {} -> {}", src, dst),
+                },
+                Err(e) => kprintln!("cp: {} -> {}: {}", src, dst, e.message()),
+            }
+        }
+        "mv" => {
+            let mut args = rest.split_whitespace();
+            let (src, dst) = match (args.next(), args.next(), args.next()) {
+                (Some(s), Some(d), None) => (s, d),
+                _ => {
+                    kprintln!("usage: mv SRC DST");
+                    return;
+                }
+            };
+            match crate::rsfs::rename(src, dst) {
+                Ok(()) => kprintln!("moved {} -> {}", src, dst),
+                Err(e) => kprintln!("mv: {} -> {}: {}", src, dst, e.message()),
+            }
+        }
+        "stat" => {
+            if rest.is_empty() {
+                kprintln!("usage: stat NAME");
+                return;
+            }
+            match crate::rsfs::stat(rest) {
+                Ok((i, blocks)) => {
+                    kprintln!("name    : {}", i.name_str());
+                    kprintln!("type    : {}", if i.is_dir { "directory" } else { "file" });
+                    kprintln!(
+                        "size    : {} bytes ({} block{})",
+                        i.size,
+                        blocks,
+                        if blocks == 1 { "" } else { "s" }
+                    );
+                    kprintln!("first   : block {}", i.first_block);
+                    kprintln!(
+                        "time    : {:04}-{:02}-{:02} {:02}:{:02}:{:02} UTC",
+                        i.year, i.month, i.day, i.hour, i.minute, i.second
+                    );
+                }
+                Err(e) => kprintln!("stat: {}: {}", rest, e.message()),
+            }
+        }
+        "fsck" => match crate::rsfs::check() {
+            Ok(c) => {
+                kprintln!("RSFS check:");
+                kprintln!("  files          : {}", c.files);
+                kprintln!("  folders        : {}", c.dirs);
+                kprintln!(
+                    "  blocks         : {} used, {} referenced, {} leaked",
+                    c.used_blocks, c.referenced_blocks, c.leaked_blocks
+                );
+                kprintln!("  bad chains     : {}", c.bad_chains);
+                kprintln!("  cross-linked   : {}", c.cross_linked);
+                kprintln!("  size mismatches: {}", c.size_mismatches);
+                kprintln!("  bad entries    : {}", c.bad_entries);
+                if c.clean() {
+                    kprintln!("result         : clean");
+                } else {
+                    kprintln!("result         : ISSUES FOUND");
+                }
+            }
+            Err(e) => kprintln!("fsck: {}", e.message()),
+        },
+        "df" => match crate::rsfs::stats() {
+            Ok(s) => {
+                kprintln!("RSFS v1  (RustOS filesystem)");
+                kprintln!(
+                    "  files : {} files, {} folders ({} / {} directory slots)",
+                    s.files,
+                    s.dirs,
+                    s.files + s.dirs,
+                    s.dir_entries
+                );
+                kprintln!(
+                    "  data  : {} / {} blocks used ({} KiB used, {} KiB free)",
+                    s.used_blocks,
+                    s.data_blocks,
+                    s.used_blocks / 2,
+                    s.free_blocks / 2
+                );
+                kprintln!(
+                    "  total : {} KiB ({} MiB) RSFS partition",
+                    s.total_blocks / 2,
+                    s.total_blocks / 2048
+                );
+            }
+            Err(e) => kprintln!("df: {}", e.message()),
+        },
+        "format" => match crate::rsfs::format() {
+            Ok(()) => kprintln!("format: formatted RSFS (all files erased)"),
+            Err(e) => kprintln!("format: {}", e.message()),
+        },
+        "mkfs" => match crate::rsfs::format() {
+            Ok(()) => kprintln!("mkfs: formatted RSFS (all files erased)"),
+            Err(e) => kprintln!("mkfs: {}", e.message()),
+        },
+        "sleep" => {
+            let secs: u64 = match rest.parse() {
+                Ok(n) if n <= 60 => n,
+                _ => {
+                    kprintln!("usage: sleep SECONDS (0..=60)");
+                    return;
+                }
+            };
+            let target = ticks().saturating_add(secs * TIMER_HZ);
+            kprintln!("sleeping {}s...", secs);
+            while ticks() < target {
+                x86_64::instructions::interrupts::enable_and_hlt();
+            }
+            kprintln!("awake");
+        }
+        "history" => {
+            if history.count == 0 {
+                kprintln!("(history is empty)");
+            } else {
+                for i in 0..history.count {
+                    if let Ok(s) = core::str::from_utf8(history.get(i)) {
+                        kprintln!("{:2}  {}", i + 1, s);
+                    }
+                }
+            }
+        }
+        "ticks" => kprintln!("{}", ticks()),
+        "uptime" => {
+            let t = ticks();
+            kprintln!("{}.{:02}s ({} ticks at {} Hz)", t / TIMER_HZ, (t % TIMER_HZ) * 100 / TIMER_HZ, t, TIMER_HZ);
+        }
+        "reboot" => reboot(),
+        "shutdown" => shutdown(),
+        "halt" => halt(),
+        "crash" => panic!("test panic from shell (crash command)"),
+        other => kprintln!("unknown command: '{}' (try 'help')", other),
+    }
+}
+
+fn on_off(b: bool) -> &'static str {
+    if b { "yes" } else { "no" }
+}
+
+fn ticks() -> u64 {
+    crate::interrupts::TICKS.load(Ordering::Relaxed)
+}
+
+fn reboot() -> ! {
+    kprintln!("rebooting...");
+    x86_64::instructions::interrupts::disable();
+    unsafe {
+        // ACPI / QEMU reset control register (0xCF9).
+        crate::serial::outb(0xCF9, 0x02);
+        crate::serial::outb(0xCF9, 0x06);
+        // 8042 keyboard controller: pulse the CPU reset line.
+        crate::serial::outb(0x64, 0xFE);
+    }
+    // If the platform did not reset immediately, force a triple fault.
+    for _ in 0..100_000 {
+        core::hint::spin_loop();
+    }
+    unsafe {
+        // Loading an IDT with limit 0 makes the next exception triple-fault,
+        // which resets the machine on real hardware and in QEMU.
+        let null_idt = [0u8; 10];
+        core::arch::asm!(
+            "lidt [{idt}]",
+            "int3",
+            idt = in(reg) null_idt.as_ptr(),
+            options(readonly, nostack, noreturn),
+        );
+    }
+}
+
+fn shutdown() -> ! {
+    kprintln!("shutting down...");
+    x86_64::instructions::interrupts::disable();
+    unsafe {
+        // QEMU q35: ACPI PM1a_CNT at 0x604, SLP_TYP=S5(0) | SLP_EN.
+        crate::serial::outw(0x604, 0x2000);
+        // QEMU i440fx / Bochs fallback.
+        crate::serial::outw(0xB004, 0x2000);
+    }
+    // QEMU handles the poweroff request asynchronously; give it time.
+    for _ in 0..10_000_000 {
+        core::hint::spin_loop();
+    }
+    kprintln!("ACPI shutdown did not work. Try 'halt' or close QEMU.");
+    halt()
+}
+
+fn halt() -> ! {
+    kprintln!("system halted. reset the VM to continue.");
+    x86_64::instructions::interrupts::disable();
+    loop {
+        x86_64::instructions::hlt();
+    }
+}
