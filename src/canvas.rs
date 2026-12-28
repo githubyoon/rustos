@@ -62,11 +62,115 @@ impl<'a> Canvas<'a> {
         }
     }
 
-    pub fn outline(&mut self, x: i32, y: i32, w: i32, h: i32, t: i32, rgb: u32) {
-        self.fill_rect(x, y, w, t, rgb);
-        self.fill_rect(x, y + h - t, w, t, rgb);
-        self.fill_rect(x, y, t, h, rgb);
-        self.fill_rect(x + w - t, y, t, h, rgb);
+    #[inline]
+    fn blend_px(&mut self, x: i32, y: i32, rgb: u32, alpha: u32) {
+        if x < 0 || y < 0 || x >= self.w || y >= self.h || alpha == 0 {
+            return;
+        }
+        let idx = (y * self.w + x) as usize;
+        if alpha >= 255 {
+            self.buf[idx] = Self::color(rgb);
+            return;
+        }
+        let dst = crate::fb::decode_rgb_with(self.buf[idx], crate::fb::is_rgb());
+        let a = alpha.min(255);
+        let ia = 255 - a;
+        let mut out = 0u32;
+        for shift in [16u32, 8, 0] {
+            let s = (rgb >> shift) & 0xFF;
+            let d = (dst >> shift) & 0xFF;
+            let v = (s * a + d * ia + 127) / 255;
+            out |= (v & 0xFF) << shift;
+        }
+        self.buf[idx] = Self::color(out);
+    }
+
+    /// Anti-aliased rounded rectangle filled with one colour.
+    pub fn round_rect(&mut self, x: i32, y: i32, w: i32, h: i32, r: i32, rgb: u32) {
+        if w <= 0 || h <= 0 {
+            return;
+        }
+        let r = r.max(0).min(w / 2).min(h / 2);
+        if r <= 1 {
+            self.fill_rect(x, y, w, h, rgb);
+            return;
+        }
+        let cw = w - 2 * r;
+        let color = Self::color(rgb);
+        for ry in 0..h {
+            let yy = y + ry;
+            if yy < 0 || yy >= self.h {
+                continue;
+            }
+            let top = ry < r;
+            let bottom = ry >= h - r;
+            if !top && !bottom {
+                self.fill_row_px(x, yy, w, color);
+                continue;
+            }
+            if cw > 0 {
+                self.fill_row_px(x + r, yy, cw, color);
+            }
+            let py = if top { ry } else { h - 1 - ry };
+            for px in 0..r {
+                let cov = crate::fb::round_coverage(px, py, r);
+                if cov == 0 {
+                    continue;
+                }
+                let lx = x + px;
+                let rx = x + w - 1 - px;
+                if cov >= 16 {
+                    if lx >= 0 && lx < self.w {
+                        self.buf[(yy * self.w + lx) as usize] = color;
+                    }
+                    if rx >= 0 && rx < self.w {
+                        self.buf[(yy * self.w + rx) as usize] = color;
+                    }
+                } else {
+                    let alpha = (cov * 255 + 8) / 16;
+                    self.blend_px(lx, yy, rgb, alpha);
+                    self.blend_px(rx, yy, rgb, alpha);
+                }
+            }
+        }
+    }
+
+    /// Rounded outline of thickness `t`, leaving the interior untouched.
+    pub fn round_outline(
+        &mut self,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        r: i32,
+        t: i32,
+        rgb: u32,
+    ) {
+        if w <= 0 || h <= 0 || t <= 0 {
+            return;
+        }
+        let r = r.max(0).min(w / 2).min(h / 2);
+        let t = t.min(w / 2).min(h / 2).max(1);
+        let iw = w - 2 * t;
+        let ih = h - 2 * t;
+        let ir = (r - t).max(0);
+        let color = Self::color(rgb);
+        for ry in 0..h {
+            let (ox0, ox1) = crate::fb::round_span(w, h, r, ry);
+            if ry >= t && ry < h - t && iw > 0 && ih > 0 {
+                let (ix0, ix1) = crate::fb::round_span(iw, ih, ir, ry - t);
+                let ix0 = ix0 + t;
+                let ix1 = ix1 + t;
+                if ix0 > ox0 {
+                    self.fill_row_px(x + ox0, y + ry, ix0 - ox0, color);
+                }
+                if ox1 > ix1 {
+                    self.fill_row_px(x + ix1, y + ry, ox1 - ix1, color);
+                }
+            } else {
+                self.fill_row_px(x + ox0, y + ry, ox1 - ox0, color);
+            }
+        }
     }
 
     pub fn clear(&mut self, rgb: u32) {

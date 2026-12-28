@@ -46,15 +46,21 @@ UEFI (OVMF / real firmware) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/m
 - **Bureau GUI** : un bureau personnalisé dessiné directement sur un framebuffer 1280x800
   par défaut (la disposition des fenêtres, du dock et des applications est recalculée lors
   des changements de résolution à l'exécution, et les canevas des applications sont
-  automatiquement mis à l'échelle sur les petits écrans).
-  - Barre d'état supérieure : logo/version RustOS, mode de souris (`vmmouse abs` /
-    `PS/2 mouse`), horloge UTC CMOS RTC en direct (mise à jour chaque seconde).
-  - Chrome de fenêtre partagé : barre de titre, ombre et bordure sans coins arrondis, avec
-    une seule application active à la fois. Faire glisser la barre de titre déplace la
-    fenêtre tout en conservant l'état de l'application et le texte défilé ; `X` la ferme
-    et le bouton du dock la rouvre. Cliquer à nouveau sur le bouton actif du dock masque la
-    fenêtre. Les boutons de la barre de titre permettent de la réduire ou de l’agrandir/restaurer ;
-    faites glisser le coin inférieur droit pour la redimensionner.
+  automatiquement mis à l'échelle sur les petits écrans). Il utilise un thème sombre moderne
+  « midnight glass » avec coins arrondis, ombres douces et couleurs d'accent par application ;
+  les applications intégrées et l'assistant de compte du premier démarrage partagent la même
+  palette pour les cartes, boutons, champs de saisie et listes arrondis.
+  - Barre d'état supérieure : tuile arrondie logo/version RustOS, pastille de mode de souris
+    (`vmmouse abs` / `PS/2 mouse`) avec point d'état et pastille d'horloge UTC CMOS RTC en
+    direct (mise à jour chaque seconde).
+  - Chrome de fenêtre partagé : fenêtre « midnight glass » aux coins arrondis avec ombre
+    douce, icône de titre colorée par application et boutons de barre de titre arrondis
+    réagissant au survol, avec une seule application active à la fois. Faire glisser la barre
+    de titre déplace la fenêtre tout en conservant l'état de l'application et le texte défilé ;
+    `X` la ferme et le bouton du dock la rouvre. Cliquer à nouveau sur le bouton actif du dock
+    masque la fenêtre et affiche une discrète carte d'aide pointant vers le dock. Les boutons de
+    la barre de titre permettent de la réduire ou de l’agrandir/restaurer ; faites glisser le
+    coin inférieur droit pour la redimensionner.
   - Applications intégrées (bascule en cliquant sur les boutons du dock) :
     - `Terminal` : fenêtre de console texte (72x32 caractères par défaut) et shell. La molette ou Page Up/Down permet de parcourir jusqu'à 512 lignes d'historique.
       Faites glisser sur le texte pour le sélectionner ; `Ctrl+Shift+C` le copie dans le presse-papiers interne de RustOS et `Ctrl+Shift+V` le colle dans le shell.
@@ -86,10 +92,12 @@ UEFI (OVMF / real firmware) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/m
     - `Snake` : jeu du serpent sur grille 24x16. Flèches/WASD pour se déplacer, `P` pour
       mettre en pause, et Espace/Entrée ou le bouton `Restart` après game over. Affiche le
       score, le record et la longueur.
-  - Dock inférieur : boutons `Terminal`, `Files`, `Paint`, `Clock`, `Monitor`, `Snake`,
-    `Help`, `Clear`, `Reboot`, `Shutdown` avec surbrillance au survol/clic. Les boutons de
-    commande (`Help`/`Clear`/`Reboot`/`Shutdown`) basculent vers le terminal et exécutent
-    des commandes du shell ; ils rouvrent la fenêtre même si elle est fermée.
+  - Dock inférieur : dock flottant aux coins arrondis avec boutons `Terminal`, `Files`,
+    `Paint`, `Clock`, `Monitor`, `Snake`, `Help`, `Clear`, `Reboot`, `Shutdown`, points de
+    couleur par application et surbrillance au survol/clic (le bouton de l'application active
+    reste allumé). Les boutons de commande (`Help`/`Clear`/`Reboot`/`Shutdown`) basculent
+    vers le terminal et exécutent des commandes du shell ; ils rouvrent la fenêtre même si
+    elle est fermée.
   - Les cadres des applications sont rendus dans un tampon hors écran 1080x500 puis
     blittés en une fois ; le glisser copie les pixels existants, donc les mises à jour ne
     scintillent pas. Sur VMware SVGA, seule la boîte englobante des pixels modifiés est

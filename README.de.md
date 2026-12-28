@@ -43,15 +43,22 @@ UEFI (OVMF / real firmware) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/m
   erforderlich.
 - **GUI-Desktop**: ein eigener Desktop, standardmäßig direkt in einen 1280x800-Framebuffer
   gezeichnet (Fenster-, Dock- und App-Layout werden bei Laufzeit-Auflösungswechseln neu
-  berechnet, App-Canvases werden auf kleinen Bildschirmen automatisch herunterskaliert).
-  - Obere Statusleiste: RustOS-Logo/Version, Mausmodus (`vmmouse abs` / `PS/2 mouse`),
-    Live-CMOS-RTC-Uhr in UTC (jede Sekunde aktualisiert).
-  - Gemeinsames Fenster-Chrome: Titelleiste, Schatten und Rahmen ohne abgerundete Ecken, mit
-    jeweils nur einer aktiven App. Ziehen der Titelleiste verschiebt das Fenster unter
+  berechnet, App-Canvases werden auf kleinen Bildschirmen automatisch herunterskaliert). Er
+  verwendet ein modernes dunkles „Midnight Glass“-Theme mit abgerundeten Ecken, weichen
+  Schatten und app-spezifischen Akzentfarben; integrierte Apps und der Konto-Assistent beim
+  ersten Start nutzen dieselbe Palette für abgerundete Karten, Schaltflächen, Eingabefelder
+  und Listen.
+  - Obere Statusleiste: abgerundte RustOS-Logo/Version-Kachel, Mausmodus-Pill
+    (`vmmouse abs` / `PS/2 mouse`) mit Statuspunkt und Live-CMOS-RTC-Uhr-Pill in UTC
+    (jede Sekunde aktualisiert).
+  - Gemeinsames Fenster-Chrome: abgerundeter Midnight-Glass-Rahmen mit weichem Schatten,
+    app-farbigem Titelsymbol und abgerundeten Titelleistenschaltflächen mit Hover-Hervorhebung,
+    jeweils nur eine aktive App. Ziehen der Titelleiste verschiebt das Fenster unter
     Beibehaltung von App-Zustand und Scrollback-Text; `X` schließt es und die Dock-Schaltfläche
-    öffnet es wieder. Erneutes Klicken auf die aktive Dock-Schaltfläche blendet das Fenster
-    aus. Die Titelleistenschaltflächen minimieren oder maximieren/wiederherstellen das Fenster;
-    ziehen Sie die rechte untere Ecke, um seine Größe zu ändern.
+    öffnet es wieder. Erneutes Klicken auf die aktive Dock-Schaltfläche blendet das Fenster aus
+    und zeigt eine dezente Hinweiskarte auf das Dock. Die Titelleistenschaltflächen minimieren
+    oder maximieren/wiederherstellen das Fenster; ziehen Sie die rechte untere Ecke, um seine
+    Größe zu ändern.
   - Integrierte Apps (Wechsel per Klick auf Dock-Schaltflächen):
     - `Terminal`: Textkonsolen-Viewport (standardmäßig 72x32 Zeichen) und Shell. Mausrad oder Bild auf/ab blättert bis zu 512 Zeilen Verlauf durch.
       Ziehen Sie über den Text, um ihn auszuwählen; `Ctrl+Shift+C` kopiert in die interne RustOS-Zwischenablage und `Ctrl+Shift+V` fügt ihn in die Shell ein.
@@ -81,10 +88,12 @@ UEFI (OVMF / real firmware) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/m
     - `Snake`: Schlangenspiel auf 24x16-Raster. Pfeiltasten/WASD zum Bewegen, `P` für Pause
       und Leertaste/Enter oder die `Restart`-Schaltfläche nach Game Over. Zeigt Punktzahl,
       Highscore und Länge.
-  - Unteres Dock: Schaltflächen `Terminal`, `Files`, `Paint`, `Clock`, `Monitor`, `Snake`,
-    `Help`, `Clear`, `Reboot`, `Shutdown` mit Hover-/Klick-Hervorhebung. Befehls-Schaltflächen
-    (`Help`/`Clear`/`Reboot`/`Shutdown`) wechseln zum Terminal und führen Shell-Befehle aus;
-    sie öffnen das Fenster auch dann wieder, wenn es geschlossen ist.
+  - Unteres Dock: schwebendes, abgerundetes Dock mit Schaltflächen `Terminal`, `Files`,
+    `Paint`, `Clock`, `Monitor`, `Snake`, `Help`, `Clear`, `Reboot`, `Shutdown`,
+    app-farbigen Punkten und Hover-/Klick-Hervorhebung (die Schaltfläche der aktiven App
+    bleibt beleuchtet). Befehls-Schaltflächen (`Help`/`Clear`/`Reboot`/`Shutdown`) wechseln
+    zum Terminal und führen Shell-Befehle aus; sie öffnen das Fenster auch dann wieder, wenn
+    es geschlossen ist.
   - App-Frames werden in einen Offscreen-Puffer (1080x500) gerendert und auf einmal
     geblittet; beim Ziehen werden vorhandene Pixel kopiert, sodass Aktualisierungen nicht
     flackern. Unter VMware SVGA wird nur das umschließende Rechteck geänderter Pixel per

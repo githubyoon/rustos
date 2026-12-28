@@ -28,34 +28,38 @@ const BTN_H: i32 = 36;
 const CLOSE_W: i32 = 34;
 const CLOSE_H: i32 = 26;
 
-// Palette (0xRRGGBB).
-const C_BAR: u32 = 0x0A111A;
-const C_BAR_LINE: u32 = 0x273A52;
-const C_TEXT: u32 = 0xE8F1FA;
-const C_DIM: u32 = 0x7C92AB;
-const C_ACCENT: u32 = 0x4CC2FF;
-const C_WIN_BG: u32 = 0x101018;
-const C_WIN_BORDER: u32 = 0x3A5678;
-const C_TITLE: u32 = 0x1E3047;
-const C_TITLE_SEP: u32 = 0x2C4563;
-const C_SHADOW: u32 = 0x070C12;
+// Palette (0xRRGGBB) — modern dark "midnight glass" look.
+const C_BAR: u32 = 0x0C1220;
+const C_DOCK: u32 = 0x0D1424;
+const C_BAR_LINE: u32 = 0x1E2A44;
+const C_TEXT: u32 = 0xF1F5FB;
+const C_DIM: u32 = 0x8B9BB4;
+const C_ACCENT: u32 = 0x4DA8FF;
+const C_WIN_BG: u32 = 0x0E1524;
+const C_WIN_BORDER: u32 = 0x2A3854;
+const C_TITLE: u32 = 0x131C2E;
+const C_TITLE_SEP: u32 = 0x1F2B44;
+const C_SHADOW: u32 = 0x03050A;
+const C_PANEL: u32 = 0x101828;
+const C_PANEL_BORDER: u32 = 0x253350;
+const C_PILL: u32 = 0x162036;
 
-const C_BTN: u32 = 0x18273A;
-const C_BTN_BORDER: u32 = 0x34506F;
-const C_BTN_HOVER: u32 = 0x27415F;
-const C_BTN_HOVER_BORDER: u32 = 0x63B4EA;
-const C_BTN_ACCENT: u32 = 0x1C4763;
-const C_BTN_ACCENT_BORDER: u32 = 0x4CC2FF;
-const C_BTN_ACCENT_HOVER: u32 = 0x285F85;
-const C_BTN_DANGER: u32 = 0x4A1F2A;
-const C_BTN_DANGER_BORDER: u32 = 0x8C4455;
-const C_BTN_DANGER_HOVER: u32 = 0x8A2F42;
-const C_BTN_DANGER_HOVER_BORDER: u32 = 0xE07A8C;
+const C_BTN: u32 = 0x131C2E;
+const C_BTN_BORDER: u32 = 0x26344E;
+const C_BTN_HOVER: u32 = 0x1C2A44;
+const C_BTN_HOVER_BORDER: u32 = 0x4DA8FF;
+const C_BTN_ACCENT: u32 = 0x17365E;
+const C_BTN_ACCENT_BORDER: u32 = 0x4DA8FF;
+const C_BTN_ACCENT_HOVER: u32 = 0x1E4475;
+const C_BTN_DANGER_TEXT: u32 = 0xF3B8C0;
+const C_BTN_DANGER_HOVER: u32 = 0x3D1B25;
+const C_BTN_DANGER_HOVER_BORDER: u32 = 0xE5525F;
 
 // Desktop wallpaper gradient endpoints.
-const C_WALL_TOP: u32 = 0x091321;
-const C_WALL_BOTTOM: u32 = 0x1B1630;
-const WALL_BAND: i32 = 8;
+const C_WALL_TOP: u32 = 0x070B17;
+const C_WALL_MID: u32 = 0x0B1024;
+const C_WALL_BOTTOM: u32 = 0x14132C;
+const WALL_BAND: i32 = 6;
 
 const MODE_W: i32 = 11; // fixed width of the mouse-mode label in cells
 
@@ -90,6 +94,18 @@ impl AppKind {
             AppKind::Snake => "Snake - RustOS Game    ",
         }
     }
+
+    /// Accent colour used for the window title icon and dock indicator.
+    fn color(self) -> u32 {
+        match self {
+            AppKind::Terminal => 0x38BDF8,
+            AppKind::Files => 0xFBBF24,
+            AppKind::Paint => 0xF472B6,
+            AppKind::Clock => 0xA78BFA,
+            AppKind::Monitor => 0x34D399,
+            AppKind::Snake => 0xA3E635,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -104,19 +120,20 @@ struct Btn {
     action: BtnAction,
     /// 0 = normal, 1 = app launcher, 2 = destructive.
     kind: u8,
+    color: u32,
 }
 
 const BTNS: [Btn; 10] = [
-    Btn { label: "Terminal", action: BtnAction::App(AppKind::Terminal), kind: 1 },
-    Btn { label: "Files", action: BtnAction::App(AppKind::Files), kind: 1 },
-    Btn { label: "Paint", action: BtnAction::App(AppKind::Paint), kind: 1 },
-    Btn { label: "Clock", action: BtnAction::App(AppKind::Clock), kind: 1 },
-    Btn { label: "Monitor", action: BtnAction::App(AppKind::Monitor), kind: 1 },
-    Btn { label: "Snake", action: BtnAction::App(AppKind::Snake), kind: 1 },
-    Btn { label: "Help", action: BtnAction::Command("help"), kind: 0 },
-    Btn { label: "Clear", action: BtnAction::Command("clear"), kind: 0 },
-    Btn { label: "Reboot", action: BtnAction::Command("reboot"), kind: 2 },
-    Btn { label: "Shutdown", action: BtnAction::Command("shutdown"), kind: 2 },
+    Btn { label: "Terminal", action: BtnAction::App(AppKind::Terminal), kind: 1, color: 0x38BDF8 },
+    Btn { label: "Files", action: BtnAction::App(AppKind::Files), kind: 1, color: 0xFBBF24 },
+    Btn { label: "Paint", action: BtnAction::App(AppKind::Paint), kind: 1, color: 0xF472B6 },
+    Btn { label: "Clock", action: BtnAction::App(AppKind::Clock), kind: 1, color: 0xA78BFA },
+    Btn { label: "Monitor", action: BtnAction::App(AppKind::Monitor), kind: 1, color: 0x34D399 },
+    Btn { label: "Snake", action: BtnAction::App(AppKind::Snake), kind: 1, color: 0xA3E635 },
+    Btn { label: "Help", action: BtnAction::Command("help"), kind: 0, color: 0x94A3B8 },
+    Btn { label: "Clear", action: BtnAction::Command("clear"), kind: 0, color: 0x64748B },
+    Btn { label: "Reboot", action: BtnAction::Command("reboot"), kind: 2, color: 0xFB7185 },
+    Btn { label: "Shutdown", action: BtnAction::Command("shutdown"), kind: 2, color: 0xF87171 },
 ];
 
 fn app_button_index(app: AppKind) -> Option<usize> {
@@ -185,6 +202,8 @@ struct Gui {
     drag_dx: i32,
     drag_dy: i32,
     hover_btn: i32,
+    hover_min: bool,
+    hover_max: bool,
     hover_close: bool,
 
     dock_y: i32,
@@ -315,12 +334,14 @@ fn compute_layout(
     let min_pad = 8;
     let min_gap = 2;
     let side_margin = 16;
+    let dot = (cell * 3 / 8).max(4);
+    let icon_area = dot * 2; // indicator dot + gap before the label
     let mut widths = [0i32; BTNS.len()];
     let mut total;
     loop {
         total = 0;
         for i in 0..n {
-            widths[i] = BTNS[i].label.len() as i32 * cell + pad * 2;
+            widths[i] = BTNS[i].label.len() as i32 * cell + icon_area + pad * 2;
             total += widths[i];
         }
         total += gap * (n as i32 - 1);
@@ -418,6 +439,8 @@ impl Gui {
             drag_dx: 0,
             drag_dy: 0,
             hover_btn: -1,
+            hover_min: false,
+            hover_max: false,
             hover_close: false,
             dock_y,
             btn_y,
@@ -491,6 +514,8 @@ impl Gui {
         self.btn_x = btn_x;
         self.btn_w = btn_w;
         self.hover_btn = -1;
+        self.hover_min = false;
+        self.hover_max = false;
         self.hover_close = false;
         self.dragging = false;
         self.resizing = false;
@@ -607,19 +632,61 @@ impl Gui {
         x >= r.0 && x < r.0 + r.2 && y >= r.1 && y < r.1 + r.3
     }
 
-    fn draw_window_controls(&self, f: &mut Frame) {
-        let (mx, my, mw, mh) = self.max_rect();
-        let (ix, iy, iw, ih) = self.min_rect();
-        for (x, y, w, h) in [(ix, iy, iw, ih), (mx, my, mw, mh)] {
-            f.rect(x, y, w, h, 0x2B3F58);
-            f.outline(x, y, w, h, self.outline_t, 0x45648A);
+    fn paint_ctrl(&self, f: &mut Frame, rect: (i32, i32, i32, i32), kind: u8, hovered: bool) {
+        let (x, y, w, h) = rect;
+        let d = w.min(h);
+        let cx = x + (w - d) / 2;
+        let cy = y + (h - d) / 2;
+        let (fill, border, icon) = match kind {
+            3 => {
+                if hovered {
+                    (0xE5484D, 0xE5484D, 0xFFFFFF)
+                } else {
+                    (0x1B2538, 0x2C3A54, 0xE6EDF7)
+                }
+            }
+            _ => {
+                if hovered {
+                    (0x2B3A54, C_ACCENT, 0xFFFFFF)
+                } else {
+                    (0x1B2538, 0x2C3A54, 0xC9D4E5)
+                }
+            }
+        };
+        f.round_rect(cx, cy, d, d, d / 2, fill);
+        f.round_outline(cx, cy, d, d, d / 2, self.outline_t.max(1), border);
+        let t = self.outline_t.max(1);
+        let mid_x = cx + d / 2;
+        let mid_y = cy + d / 2;
+        match kind {
+            1 => {
+                let lw = (d * 36 / 100).max(6);
+                f.rect(mid_x - lw / 2, mid_y - t / 2, lw, t, icon);
+            }
+            2 => {
+                let s = (d * 32 / 100).max(8);
+                f.outline(mid_x - s / 2, mid_y - s / 2, s, s, t, icon);
+            }
+            _ => {
+                let s = (d * 28 / 100).max(7);
+                let sx = mid_x - s / 2;
+                let sy = mid_y - s / 2;
+                for i in 0..s {
+                    f.rect(sx + i, sy + i, t, t, icon);
+                    f.rect(sx + i, sy + s - 1 - i, t, t, icon);
+                }
+            }
         }
-        f.rect(ix + self.sp(7), iy + ih / 2, iw - self.sp(14), self.outline_t.max(1), C_TEXT);
-        let inset = self.sp(7).max(2);
-        f.outline(mx + inset, my + inset, mw - inset * 2, mh - inset * 2, self.outline_t.max(1), C_TEXT);
+    }
+
+    fn draw_window_controls(&self, f: &mut Frame) {
+        self.paint_ctrl(f, self.min_rect(), 1, self.hover_min);
+        self.paint_ctrl(f, self.max_rect(), 2, self.hover_max);
+        self.paint_ctrl(f, self.close_rect(), 3, self.hover_close);
     }
 
     fn toggle_maximize(&mut self) {
+        let (ox, oy, ow, oh) = (self.win_x, self.win_y, self.win_w, self.win_h);
         if self.maximized {
             (self.win_x, self.win_y, self.win_w, self.win_h) = self.normal_rect;
             self.maximized = false;
@@ -632,15 +699,45 @@ impl Gui {
             self.maximized = true;
         }
         self.dragging = false;
+        // Restoring shrinks the frame: wipe the old maximized box (and its
+        // shadow) back to wallpaper first so no chrome is left behind.
+        {
+            let mut f = fb::frame();
+            self.paint_wallpaper_rect(
+                &mut f,
+                ox,
+                oy,
+                ow + self.shadow,
+                oh + self.shadow,
+            );
+        }
         self.show_window();
     }
 
     fn resize_to(&mut self, x: i32, y: i32) {
         let min_w = self.sp(480).min(self.w - self.win_pad * 2).max(1);
         let min_h = self.sp(220).min(self.h - self.topbar_h - self.dock_h - self.win_pad * 2).max(1);
-        self.win_w = (x - self.win_x).clamp(min_w, (self.w - self.win_x - self.win_pad).max(min_w));
-        self.win_h = (y - self.win_y).clamp(min_h, (self.h - self.dock_h - self.win_y - self.win_pad).max(min_h));
+        let nw = (x - self.win_x).clamp(min_w, (self.w - self.win_x - self.win_pad).max(min_w));
+        let nh = (y - self.win_y).clamp(min_h, (self.h - self.dock_h - self.win_y - self.win_pad).max(min_h));
+        if nw == self.win_w && nh == self.win_h {
+            return;
+        }
+        let (ox, oy, ow, oh) = (self.win_x, self.win_y, self.win_w, self.win_h);
+        self.win_w = nw;
+        self.win_h = nh;
         self.normal_rect = (self.win_x, self.win_y, self.win_w, self.win_h);
+        // Wipe the old frame (including its shadow) back to wallpaper before
+        // painting the resized window so shrinking leaves no border trails.
+        {
+            let mut f = fb::frame();
+            self.paint_wallpaper_rect(
+                &mut f,
+                ox,
+                oy,
+                ow + self.shadow,
+                oh + self.shadow,
+            );
+        }
         self.show_window();
     }
 
@@ -689,7 +786,12 @@ impl Gui {
     fn wallpaper_color(&self, y: i32) -> u32 {
         let top = self.topbar_h;
         let bottom = (self.h - self.dock_h).max(top + 1);
-        lerp_rgb(C_WALL_TOP, C_WALL_BOTTOM, y - top, bottom - top)
+        let mid = top + (bottom - top) * 42 / 100;
+        if y <= mid {
+            lerp_rgb(C_WALL_TOP, C_WALL_MID, y - top, (mid - top).max(1))
+        } else {
+            lerp_rgb(C_WALL_MID, C_WALL_BOTTOM, y - mid, (bottom - mid).max(1))
+        }
     }
 
     /// Paint a vertical-gradient wallpaper rect using globally aligned bands,
@@ -714,18 +816,33 @@ impl Gui {
         self.paint_dock(f);
     }
 
+    fn hint_rect(&self) -> (i32, i32, i32, i32) {
+        let title = "No window open";
+        let sub = "Choose an app from the dock";
+        let tw = title.len().max(sub.len()) as i32 * self.cell;
+        let w = tw + self.sp(64);
+        let h = self.cell * 2 + self.sp(52);
+        let top = self.topbar_h;
+        let bottom = (self.h - self.dock_h).max(top + 1);
+        let x = (self.w - w) / 2;
+        let y = top + (bottom - top - h) / 2;
+        (x, y, w, h)
+    }
+
     fn paint_hint(&self, f: &mut Frame) {
-        // Subtle centred hint while the window is closed.
-        let lines = ["No window open", "Click an app in the dock to launch one"];
-        let mid_y = (self.topbar_h + (self.h - self.dock_h)) / 2;
-        let gap = self.sp(8);
-        for (i, text) in lines.iter().enumerate() {
-            let tw = text.len() as i32 * self.cell;
-            let x = (self.w - tw) / 2;
-            let y = mid_y - self.cell + i as i32 * (self.cell + gap);
-            let color = if i == 0 { 0x9DB3CC } else { 0x5E7692 };
-            f.text(x, y, text, color);
-        }
+        // Modern floating card while no window is open.
+        let (x, y, w, h) = self.hint_rect();
+        let r = self.sp(18).min(h / 2).max(8);
+        f.round_rect(x + self.sp(1), y + self.sp(4), w, h, r, C_SHADOW);
+        f.round_rect(x, y, w, h, r, C_PANEL);
+        f.round_outline(x, y, w, h, r, self.outline_t.max(1), C_PANEL_BORDER);
+        let title = "No window open";
+        let sub = "Choose an app from the dock";
+        let tx = x + (w - title.len() as i32 * self.cell) / 2;
+        let ty = y + self.sp(16);
+        f.text(tx, ty, title, 0xDCE6F5);
+        let sx = x + (w - sub.len() as i32 * self.cell) / 2;
+        f.text(sx, ty + self.cell + self.sp(10), sub, C_DIM);
     }
 
     fn paint_desktop(&self, f: &mut Frame) {
@@ -735,51 +852,100 @@ impl Gui {
         }
     }
 
+    fn clock_pill(&self) -> (i32, i32, i32, i32) {
+        let text_w = 23 * self.cell;
+        let pad_x = self.sp(12);
+        let pill_w = text_w + pad_x * 2;
+        let pill_h = self.cell + self.sp(8);
+        let pill_x = self.w - self.sp(16) - pill_w;
+        let pill_y = (self.topbar_h - pill_h) / 2;
+        (pill_x, pill_y, pill_w, pill_h)
+    }
+
+    fn clock_text_origin(&self) -> (i32, i32) {
+        let (px, py, _, ph) = self.clock_pill();
+        (px + self.sp(12), py + (ph - self.cell) / 2)
+    }
+
+    fn mode_pill(&self) -> (i32, i32, i32, i32) {
+        let dot = self.sp(7).max(5);
+        let pad_l = self.sp(10);
+        let gap = self.sp(7);
+        let pad_r = self.sp(12);
+        let pill_w = pad_l + dot + gap + MODE_W * self.cell + pad_r;
+        let pill_h = self.cell + self.sp(8);
+        let (cx, _cy, _, _) = self.clock_pill();
+        let pill_x = cx - self.sp(10) - pill_w;
+        let pill_y = (self.topbar_h - pill_h) / 2;
+        (pill_x, pill_y, pill_w, pill_h)
+    }
+
+    fn mode_text_origin(&self) -> (i32, i32) {
+        let (px, py, _, ph) = self.mode_pill();
+        let dot = self.sp(7).max(5);
+        let pad_l = self.sp(10);
+        let gap = self.sp(7);
+        (px + pad_l + dot + gap, py + (ph - self.cell) / 2)
+    }
+
     fn paint_topbar(&self, f: &mut Frame) {
         f.rect(0, 0, self.w, self.topbar_h, C_BAR);
         f.rect(0, self.topbar_h - self.bar_line_h, self.w, self.bar_line_h, C_BAR_LINE);
 
-        // Logo mark + title.
-        let logo_s = self.sp(20);
+        // Gradient logo tile + product name + version pill.
+        let logo_s = self.sp(26).max(self.cell + self.sp(6));
         let logo_x = self.sp(16);
         let logo_y = (self.topbar_h - logo_s) / 2;
-        let inner = self.sp(5);
-        let core = self.sp(8);
-        f.rect(logo_x, logo_y, logo_s, logo_s, C_ACCENT);
-        f.rect(
-            logo_x + inner,
-            logo_y + inner,
-            (logo_s - inner * 2).max(1),
-            (logo_s - inner * 2).max(1),
-            C_BAR,
-        );
-        f.rect(
-            logo_x + core,
-            logo_y + core,
-            (logo_s - core * 2).max(1),
-            (logo_s - core * 2).max(1),
-            C_ACCENT,
-        );
+        let lr = self.sp(8).min(logo_s / 2).max(4);
+        f.round_rect_gradient(logo_x, logo_y, logo_s, logo_s, lr, 0x38BDF8, 0x6366F1);
+        let ltx = logo_x + (logo_s - self.cell) / 2;
+        let lty = logo_y + (logo_s - self.cell) / 2;
+        f.text(ltx, lty, "R", 0xFFFFFF);
+
         let text_y = (self.topbar_h - self.cell) / 2;
-        let mut x = logo_x + logo_s + self.sp(10);
+        let mut x = logo_x + logo_s + self.sp(12);
         f.text(x, text_y, "RustOS", C_TEXT);
         x += 6 * self.cell + self.sp(10);
-        f.text(x, text_y, "v0.3", C_DIM);
+        let vh = self.cell + self.sp(6);
+        let vy = (self.topbar_h - vh) / 2;
+        let vw = 4 * self.cell + self.sp(14);
+        f.round_rect(x, vy, vw, vh, vh / 2, C_PILL);
+        f.round_outline(x, vy, vw, vh, vh / 2, self.outline_t.max(1), C_PANEL_BORDER);
+        f.text(x + self.sp(7), text_y, "v0.3", C_DIM);
 
-        // Right side: pointer mode + live RTC clock.
-        let clock_w = 23 * self.cell;
-        let clock_x = self.w - self.sp(16) - clock_w;
-        f.text(clock_x, text_y, self.clock_str(), C_TEXT);
+        // Right side: pointer-mode pill + live RTC clock pill.
+        let (cp_x, cp_y, cp_w, cp_h) = self.clock_pill();
+        let cpr = cp_h / 2;
+        f.round_rect(cp_x, cp_y, cp_w, cp_h, cpr, C_PILL);
+        f.round_outline(cp_x, cp_y, cp_w, cp_h, cpr, self.outline_t.max(1), C_PANEL_BORDER);
+        let (ctx, cty) = self.clock_text_origin();
+        f.text(ctx, cty, self.clock_str(), C_TEXT);
 
+        let (mp_x, mp_y, mp_w, mp_h) = self.mode_pill();
+        let mpr = mp_h / 2;
+        f.round_rect(mp_x, mp_y, mp_w, mp_h, mpr, C_PILL);
+        f.round_outline(mp_x, mp_y, mp_w, mp_h, mpr, self.outline_t.max(1), C_PANEL_BORDER);
         let (mode, color) = mouse_mode();
-        let mode_x = clock_x - self.sp(18) - MODE_W * self.cell;
-        f.text(mode_x, text_y, mode, color);
+        let dot = self.sp(7).max(5);
+        let dot_x = mp_x + self.sp(10);
+        let dot_y = mp_y + (mp_h - dot) / 2;
+        f.round_rect(dot_x, dot_y, dot, dot, dot / 2, color);
+        let (mtx, mty) = self.mode_text_origin();
+        f.text(mtx, mty, mode, color);
     }
 
     fn paint_dock(&self, f: &mut Frame) {
-        f.rect(0, self.dock_y, self.w, self.dock_h, C_BAR);
-        f.rect(0, self.dock_y, self.w, self.bar_line_h, C_BAR_LINE);
-        for i in 0..BTNS.len() {
+        let pad = self.sp(8).max(4);
+        let n = BTNS.len();
+        let x0 = (self.btn_x[0] - pad).max(self.sp(2));
+        let x1 = (self.btn_x[n - 1] + self.btn_w[n - 1] + pad).min(self.w - self.sp(2));
+        let y = self.btn_y - pad;
+        let h = self.btn_h + pad * 2;
+        let r = self.sp(18).min(h / 2).max(6);
+        f.round_rect(x0 + self.sp(1), y + self.sp(3), x1 - x0, h, r, C_SHADOW);
+        f.round_rect(x0, y, x1 - x0, h, r, C_DOCK);
+        f.round_outline(x0, y, x1 - x0, h, r, self.outline_t.max(1), C_PANEL_BORDER);
+        for i in 0..n {
             self.draw_button(f, i);
         }
     }
@@ -794,15 +960,15 @@ impl Gui {
                 if hovered {
                     (C_BTN_DANGER_HOVER, C_BTN_DANGER_HOVER_BORDER, 0xFFFFFF)
                 } else {
-                    (C_BTN_DANGER, C_BTN_DANGER_BORDER, 0xFFE1E6)
+                    (C_BTN, C_BTN_BORDER, C_BTN_DANGER_TEXT)
                 }
             }
             1 => {
                 if active {
                     if hovered {
-                        (C_BTN_ACCENT_HOVER, C_BTN_HOVER_BORDER, 0xFFFFFF)
+                        (C_BTN_ACCENT_HOVER, 0xD6ECFF, 0xFFFFFF)
                     } else {
-                        (C_BTN_ACCENT, C_BTN_ACCENT_BORDER, C_TEXT)
+                        (C_BTN_ACCENT, C_BTN_ACCENT_BORDER, 0xFFFFFF)
                     }
                 } else if hovered {
                     (C_BTN_HOVER, C_BTN_HOVER_BORDER, 0xFFFFFF)
@@ -826,26 +992,19 @@ impl Gui {
         let x = self.btn_x[idx];
         let y = self.btn_y;
         let w = self.btn_w[idx];
-        f.rect(x, y, w, self.btn_h, fill);
-        f.outline(x, y, w, self.btn_h, self.outline_t, border);
+        let r = self.sp(11).min(self.btn_h / 2).max(4);
+        f.round_rect(x, y, w, self.btn_h, r, fill);
+        f.round_outline(x, y, w, self.btn_h, r, self.outline_t.max(1), border);
+        let dot = (self.cell * 3 / 8).max(4);
+        let gap = dot;
         let tw = b.label.len() as i32 * self.cell;
-        let tx = x + (w - tw) / 2;
+        let content_w = dot + gap + tw;
+        let start = x + (w - content_w) / 2;
+        let dy = y + (self.btn_h - dot) / 2;
+        f.round_rect(start, dy, dot, dot, dot / 2, b.color);
+        let tx = start + dot + gap;
         let ty = y + (self.btn_h - self.cell) / 2;
         f.text(tx, ty, b.label, text);
-    }
-
-    fn draw_close_button(&self, f: &mut Frame, hovered: bool) {
-        let (x, y, w, h) = self.close_rect();
-        let (fill, border) = if hovered {
-            (0xB33A4A, 0xE07A8C)
-        } else {
-            (0x2B3F58, 0x45648A)
-        };
-        f.rect(x, y, w, h, fill);
-        f.outline(x, y, w, h, self.outline_t, border);
-        let tx = x + (w - self.cell) / 2;
-        let ty = y + (h - self.cell) / 2;
-        f.text(tx, ty, "X", if hovered { 0xFFFFFF } else { C_TEXT });
     }
 
     fn prepare_app(&self) {
@@ -860,9 +1019,13 @@ impl Gui {
     }
 
     fn paint_title(&self, f: &mut Frame, opaque: bool) {
-        let (x, _, _, _) = self.viewport();
-        let tx = x + self.sp(10);
+        let icon = self.active_app.color();
+        let dot = self.sp(9).max(6);
+        let tx = self.win_x + self.win_pad + self.sp(4);
         let ty = self.win_y + (self.title_h - self.cell) / 2;
+        let dy = self.win_y + (self.title_h - dot) / 2;
+        f.round_rect(tx, dy, dot, dot, dot * 3 / 10, icon);
+        let tx = tx + dot + self.sp(8);
         let title = self.active_app.title();
         if opaque {
             f.text_bg(tx, ty, title, C_TEXT, C_TITLE);
@@ -895,40 +1058,41 @@ impl Gui {
             return;
         }
         let (x, y, w, h) = (self.win_x, self.win_y, self.win_w, self.win_h);
+        let r = self.sp(14).min(h / 2).min(w / 2).max(8);
 
-        // Drop shadow and window body outside the content rectangle. The
-        // content itself is painted opaquely in one pass, so it never flashes
-        // blank.
-        f.rect(x + self.shadow, y + self.shadow, w, h, C_SHADOW);
-        let (cx, cy, cw, ch) = self.content_rect();
-        fill_outside_rect(f, x, y, w, h, cx, cy, cw, ch, C_WIN_BG);
+        // Layered soft shadow contained within the window+shadow box.
+        f.round_rect(x + self.sp(4), y + self.sp(6), w, h, r, 0x05070D);
+        f.round_rect(x + self.sp(1), y + self.sp(2), w, h, r, C_SHADOW);
 
-        // Title bar and accent strip.
-        let b = self.border;
-        f.rect(x + b, y + b, w - b * 2, self.title_h - b, C_TITLE);
-        f.rect(x + b, y + b, self.accent_w, self.title_h - b, C_ACCENT);
+        // Rounded body, then a rounded-top title bar.
+        f.round_rect(x, y, w, h, r, C_WIN_BG);
+        f.round_rect(x, y, w, self.title_h, r, C_TITLE);
+        f.rect(x, y + self.title_h - r, w, r, C_TITLE);
         self.paint_title(f, false);
 
-        let (clx, _, _, _) = self.close_rect();
+        let (ctrl_x, _, _, _) = self.min_rect();
         let hint = "drag title bar to move";
         let hint_w = hint.len() as i32 * self.cell;
         let gap = self.sp(16);
-        if clx - gap - hint_w > x + self.win_pad + self.sp(10) + 23 * self.cell + gap {
+        let title_end = x + self.win_pad + self.sp(4)
+            + self.sp(9).max(6)
+            + self.sp(8)
+            + 23 * self.cell;
+        if ctrl_x - gap - hint_w > title_end + gap {
             f.text(
-                clx - gap - hint_w,
+                ctrl_x - gap - hint_w,
                 y + (self.title_h - self.cell) / 2,
                 hint,
                 C_DIM,
             );
         }
-        self.draw_close_button(f, self.hover_close);
         self.draw_window_controls(f);
 
-        f.rect(x + b, y + self.title_h, w - b * 2, self.sep_h, C_TITLE_SEP);
+        f.rect(x + self.sp(1), y + self.title_h, w - self.sp(2), self.sep_h, C_TITLE_SEP);
 
         self.paint_content(f);
 
-        f.outline(x, y, w, h, b, C_WIN_BORDER);
+        f.round_outline(x, y, w, h, r, self.outline_t.max(1), C_WIN_BORDER);
     }
 
     fn present_full(&self) {
@@ -959,10 +1123,21 @@ impl Gui {
             _ => {}
         }
         self.win_visible = true;
+        self.hover_min = false;
+        self.hover_max = false;
         self.hover_close = false;
         self.prepare_app();
         let active_idx = app_button_index(self.active_app);
+        let (hx, hy, hw, hh) = self.hint_rect();
         let mut f = fb::frame();
+        // Clear the desktop hint card (if it was visible) before painting.
+        self.paint_wallpaper_rect(
+            &mut f,
+            hx,
+            hy,
+            hw + self.sp(2),
+            hh + self.sp(5),
+        );
         self.paint_window(&mut f);
         if let Some(i) = active_idx {
             self.draw_button(&mut f, i);
@@ -974,6 +1149,8 @@ impl Gui {
     fn hide_window(&mut self) {
         let active_idx = app_button_index(self.active_app);
         self.win_visible = false;
+        self.hover_min = false;
+        self.hover_max = false;
         self.hover_close = false;
         self.dragging = false;
         apps::paint_release(&mut self.paint);
@@ -1060,13 +1237,10 @@ impl Gui {
     fn update_clock(&mut self) {
         self.refresh_clock();
         let mut f = fb::frame();
-        let clock_w = 23 * self.cell;
-        let x = self.w - self.sp(16) - clock_w;
-        let y = (self.topbar_h - self.cell) / 2;
-        // Opaque per-glyph draw: no pre-clear of the clock area, so the
-        // seconds update in place without blinking.
+        let (x, y) = self.clock_text_origin();
+        // Opaque per-glyph draw inside the clock pill: seconds update in place.
         let text = self.clock_str();
-        f.text_bg(x, y, text, C_TEXT, C_BAR);
+        f.text_bg(x, y, text, C_TEXT, C_PILL);
     }
 
     /// The desktop is first painted before the pointer driver is probed, so
@@ -1074,12 +1248,14 @@ impl Gui {
     /// overwrite avoids any flash in the status bar.
     fn update_mouse_mode(&mut self) {
         let mut f = fb::frame();
-        let clock_w = 23 * self.cell;
-        let clock_x = self.w - self.sp(16) - clock_w;
-        let mode_x = clock_x - self.sp(18) - MODE_W * self.cell;
-        let y = (self.topbar_h - self.cell) / 2;
+        let (mp_x, mp_y, _, mp_h) = self.mode_pill();
+        let dot = self.sp(7).max(5);
+        let dot_x = mp_x + self.sp(10);
+        let dot_y = mp_y + (mp_h - dot) / 2;
         let (mode, color) = mouse_mode();
-        f.text_bg(mode_x, y, mode, color, C_BAR);
+        f.round_rect(dot_x, dot_y, dot, dot, dot / 2, color);
+        let (x, y) = self.mode_text_origin();
+        f.text_bg(x, y, mode, color, C_PILL);
     }
 
     fn set_hover(&mut self, x: i32, y: i32) {
@@ -1087,13 +1263,23 @@ impl Gui {
             return;
         }
         let new_btn = self.hit_button(x, y);
+        let new_min = self.win_visible && Self::hit_rect(x, y, self.min_rect());
+        let new_max = self.win_visible && Self::hit_rect(x, y, self.max_rect());
         let new_close = self.hit_close(x, y);
-        if new_btn == self.hover_btn && new_close == self.hover_close {
+        if new_btn == self.hover_btn
+            && new_min == self.hover_min
+            && new_max == self.hover_max
+            && new_close == self.hover_close
+        {
             return;
         }
         let old_btn = self.hover_btn;
-        let old_close = self.hover_close;
+        let ctrl_changed = new_min != self.hover_min
+            || new_max != self.hover_max
+            || new_close != self.hover_close;
         self.hover_btn = new_btn;
+        self.hover_min = new_min;
+        self.hover_max = new_max;
         self.hover_close = new_close;
 
         let mut f = fb::frame();
@@ -1103,8 +1289,8 @@ impl Gui {
         if new_btn >= 0 && new_btn != old_btn {
             self.draw_button(&mut f, new_btn as usize);
         }
-        if old_close != new_close && self.win_visible {
-            self.draw_close_button(&mut f, new_close);
+        if ctrl_changed && self.win_visible {
+            self.draw_window_controls(&mut f);
         }
     }
 
@@ -1284,27 +1470,60 @@ fn draw_first_boot(fields: &[String], active: usize, message: &str) {
     let x = (sw - cw) / 2;
     let y = (sh - ch) / 2;
     let mut f = fb::frame();
-    f.rect(0, 0, sw, sh, 0x07111D);
-    f.rect(x + sp(8), y + sp(10), cw, ch, 0x03070C);
-    f.rect(x, y, cw, ch, 0x111E2B);
-    f.rect(x, y, cw, sp(58), 0x1D344A);
-    f.text(x + sp(24), y + (sp(58) - cell) / 2, "RustOS first-time setup", 0xEAF5FF);
-    f.text(x + sp(30), y + sp(82), "Set the root password.", 0xAFC2D5);
-    f.text(x + sp(30), y + sp(112), "Create the first user account.", 0xAFC2D5);
-    f.text(x + sp(30), y + sp(136), "Desktop starts as the first user.", 0xAFC2D5);
+    f.rect(0, 0, sw, sh, 0x070B17);
+    let cr = sp(20).min(cw / 4).min(ch / 4);
+    f.round_rect(x + sp(6), y + sp(10), cw, ch, cr, 0x02040A);
+    f.round_rect(x, y, cw, ch, cr, 0x101828);
+    f.round_outline(x, y, cw, ch, cr, 1, 0x253350);
+
+    // Header: gradient logo tile + title.
+    let ls = sp(38).max(cell + sp(8));
+    let lx = x + sp(26);
+    let ly = y + sp(22);
+    let lr = sp(10).min(ls / 2);
+    f.round_rect_gradient(lx, ly, ls, ls, lr, 0x38BDF8, 0x6366F1);
+    f.text(lx + (ls - cell) / 2, ly + (ls - cell) / 2, "R", 0xFFFFFF);
+    let hx = lx + ls + sp(12);
+    f.text(hx, y + sp(20), "RustOS setup", 0xF1F5FB);
+    f.text(hx, y + sp(20) + cell + sp(4), "First-time account wizard", 0x8B9BB4);
+
+    f.text(x + sp(30), y + sp(88), "Create the root password and first user account.", 0xAFC2D5);
+    f.text(x + sp(30), y + sp(112), "The desktop starts as the first user.", 0xAFC2D5);
+
     let labels = ["Root password", "Confirm root password", "First username", "User password", "Confirm user password"];
     let label_gap = sp(18).max(cell + sp(2));
     for (i, label) in labels.iter().enumerate() {
-        let fy = y + sp(158) + i as i32 * sp(58);
-        f.text(x + sp(30), fy, label, if i == active { 0x65C8FF } else { 0xD0DCE8 });
+        let fy = y + sp(150) + i as i32 * sp(56);
+        let is_active = i == active;
+        f.text(
+            x + sp(30),
+            fy,
+            label,
+            if is_active { 0x4DA8FF } else { 0xD0DCE8 },
+        );
         let box_h = sp(30).max(cell + sp(8));
-        f.rect(x + sp(28), fy + label_gap, cw - sp(56), box_h, if i == active { 0x19344A } else { 0x172633 });
+        let bx = x + sp(28);
+        let by = fy + label_gap;
+        let bw = cw - sp(56);
+        let br = sp(10).min(box_h / 2);
+        f.round_rect(bx, by, bw, box_h, br, 0x0A1120);
+        f.round_outline(
+            bx,
+            by,
+            bw,
+            box_h,
+            br,
+            if is_active { 2 } else { 1 },
+            if is_active { 0x4DA8FF } else { 0x2A3854 },
+        );
         let shown = if matches!(i, 0 | 1 | 3 | 4) { "*".repeat(fields[i].len()) } else { fields[i].clone() };
-        f.text(x + sp(40), fy + label_gap + (box_h - cell) / 2, &shown, 0xF4F8FC);
+        f.text(x + sp(40), by + (box_h - cell) / 2, &shown, 0xF4F8FC);
     }
-    f.text(x + sp(30), y + sp(458), "Tab/Enter: next. Backspace: edit.", 0x8FA5BA);
-    f.text(x + sp(30), y + sp(482), "Enter on final field to finish.", 0x8FA5BA);
-    if !message.is_empty() { f.text(x + sp(30), y + sp(506), message, 0xFF8C9B); }
+    f.text(x + sp(30), y + sp(444), "Tab/Enter: next. Backspace: edit.", 0x8B9BB4);
+    f.text(x + sp(30), y + sp(468), "Enter on final field to finish.", 0x8B9BB4);
+    if !message.is_empty() {
+        f.text(x + sp(30), y + sp(492), message, 0xF87171);
+    }
     drop(f);
     let _ = fb::present_if_dirty();
 }
@@ -1314,8 +1533,10 @@ pub fn first_boot_setup() {
     let mut fields = alloc::vec![String::new(), String::new(), String::new(), String::new(), String::new()];
     let mut active = 0usize;
     let mut message = String::new();
-    draw_first_boot(&fields, active, &message);
     crate::kprintln!("RustOS first-boot setup: set the root password and create the default user.");
+    // The notice is printed first so the wizard's initial paint hides the
+    // console text instead of drawing it over the form fields.
+    draw_first_boot(&fields, active, &message);
     loop {
         let key = keyboard::pop().or_else(crate::serial::try_read);
         if let Some(c) = key {

@@ -44,14 +44,20 @@ UEFI (OVMF / real firmware) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/m
   bootloader or linker script is required.
 - **GUI desktop**: a custom desktop drawn directly on a 1280x800 framebuffer by
   default (window, dock, and app layout are recomputed on runtime resolution
-  changes, and app canvases are automatically scaled down on small screens).
-  - Top status bar: RustOS logo/version, mouse mode (`vmmouse abs` / `PS/2 mouse`),
-    live CMOS RTC UTC clock (updated every second).
-  - Shared window chrome: title bar, shadow, and border without rounded corners,
-    with one active app at a time. Dragging the title bar moves the window while
+  changes, and app canvases are automatically scaled down on small screens). It
+  uses a modern "midnight glass" dark theme with rounded corners, soft shadows,
+  and per-app accent colors; the built-in apps and the first-boot account wizard
+  share the same palette for rounded cards, buttons, inputs, and lists.
+  - Top status bar: rounded RustOS logo/version tile, a mouse-mode pill
+    (`vmmouse abs` / `PS/2 mouse`) with a status dot, and a live CMOS RTC UTC clock
+    pill (updated every second).
+  - Shared window chrome: rounded midnight-glass window frame with a soft shadow,
+    app-colored title icon, rounded title-bar controls with hover highlights, and
+    one active app at a time. Dragging the title bar moves the window while
     preserving app state and scrollback text; `X` closes it and the dock button
-    reopens it. Clicking the active dock button again hides the window. The title bar
-    controls minimize and maximize/restore it; drag the lower-right corner to resize.
+    reopens it. Clicking the active dock button again hides the window and shows
+    a subtle hint card pointing to the dock. The title bar controls minimize and
+    maximize/restore it; drag the lower-right corner to resize.
   - Built-in apps (switch by clicking dock buttons):
     - `Terminal`: text console viewport (72x32 characters by default) and shell. Use the mouse wheel or Page Up/Down to scroll through up to 512 lines of terminal history.
       Drag over terminal text to select it; `Ctrl+Shift+C` copies to RustOS's internal clipboard and `Ctrl+Shift+V` pastes into the shell.
@@ -81,10 +87,11 @@ UEFI (OVMF / real firmware) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/m
     - `Snake`: 24x16 grid snake game. Arrow keys/WASD to move, `P` to pause, and
       Space/Enter or the `Restart` button after game over. Shows score, high
       score, and length.
-  - Bottom dock: `Terminal`, `Files`, `Paint`, `Clock`, `Monitor`, `Snake`,
-    `Help`, `Clear`, `Reboot`, `Shutdown` buttons with hover/click highlights.
-    Command buttons (`Help`/`Clear`/`Reboot`/`Shutdown`) switch to the terminal
-    and run shell commands; they reopen the window even if it is closed.
+  - Bottom dock: a floating rounded dock with `Terminal`, `Files`, `Paint`, `Clock`,
+    `Monitor`, `Snake`, `Help`, `Clear`, `Reboot`, `Shutdown` buttons, per-app color
+    dots, and hover/click highlights (the active app button stays lit). Command
+    buttons (`Help`/`Clear`/`Reboot`/`Shutdown`) switch to the terminal and run
+    shell commands; they reopen the window even if it is closed.
   - App frames are rendered into an offscreen 1080x500 buffer and blitted at
     once; dragging copies existing pixels, so updates do not flicker. On VMware
     SVGA, only the bounding box of changed pixels is sent via `SVGA_CMD_UPDATE`,

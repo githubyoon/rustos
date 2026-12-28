@@ -23,15 +23,18 @@ pub const APP_H: i32 = 500;
 const PAINT_W: i32 = 760;
 const PAINT_H: i32 = 420;
 
-const C_APP_BG: u32 = 0x0B1524;
-const C_CARD: u32 = 0x0E1C30;
-const C_CARD_BORDER: u32 = 0x2A4668;
-const C_TEXT: u32 = 0xE8F1FA;
-const C_MUTED: u32 = 0x7C92AB;
-const C_ACCENT: u32 = 0x4CC2FF;
-const C_GREEN: u32 = 0x30A46C;
-const C_RED: u32 = 0xE5484D;
-const C_BAR_BG: u32 = 0x1B3552;
+const C_APP_BG: u32 = 0x0E1524;
+const C_CARD: u32 = 0x131C2E;
+const C_CARD_BORDER: u32 = 0x2A3854;
+const C_TEXT: u32 = 0xF1F5FB;
+const C_MUTED: u32 = 0x8B9BB4;
+const C_ACCENT: u32 = 0x4DA8FF;
+const C_GREEN: u32 = 0x34D399;
+const C_RED: u32 = 0xF87171;
+const C_BAR_BG: u32 = 0x1E2A44;
+const C_INPUT: u32 = 0x0A1120;
+const C_SELECT: u32 = 0x1B3350;
+const C_DIVIDER: u32 = 0x1F2B44;
 
 struct StaticBuf<const N: usize>(UnsafeCell<[u32; N]>);
 
@@ -579,16 +582,17 @@ fn draw_btn_at(
     enabled: bool,
 ) {
     let (fill, border, text) = if !enabled {
-        (0x111D2B, 0x24384E, 0x556C84)
+        (0x111A2B, 0x1E2B44, 0x55657E)
     } else if danger {
-        (0x4A1F2A, 0x8C4455, 0xFFE1E6)
+        (0x3A1B24, 0xC9505A, 0xFFE1E6)
     } else if primary {
-        (0x173D2B, 0x2F7D5B, 0xD9FBE9)
+        (0x14325A, C_ACCENT, 0xEAF5FF)
     } else {
-        (0x18273A, 0x34506F, C_TEXT)
+        (0x17223A, 0x2B3C5C, C_TEXT)
     };
-    c.fill_rect(x, y, w, h, fill);
-    c.outline(x, y, w, h, 1, border);
+    let r = (h / 3).clamp(5, 11).min(w / 2);
+    c.round_rect(x, y, w, h, r, fill);
+    c.round_outline(x, y, w, h, r, 1, border);
     let tw = label.len() as i32 * 16;
     c.text(x + (w - tw) / 2, y + (h - 16) / 2, label, 2, text, None);
 }
@@ -610,24 +614,26 @@ fn paint_dialog(c: &mut Canvas, d: &SaveDialog) {
     let dx = DLG_X;
     let dy = DLG_Y;
     // Shadow, card and frame.
-    c.fill_rect(dx + 8, dy + 8, DLG_W, DLG_H, 0x05090F);
-    c.fill_rect(dx, dy, DLG_W, DLG_H, C_CARD);
-    c.outline(dx, dy, DLG_W, DLG_H, 2, C_ACCENT);
+    c.round_rect(dx + 6, dy + 10, DLG_W, DLG_H, 18, 0x02040A);
+    c.round_rect(dx, dy, DLG_W, DLG_H, 16, C_CARD);
+    c.round_outline(dx, dy, DLG_W, DLG_H, 16, 2, C_CARD_BORDER);
 
     let title = if d.mode == DLG_MODE_SAVE {
         "Save BMP to RSFS"
     } else {
         "New folder"
     };
-    c.text(dx + 20, dy + 14, title, 2, C_TEXT, None);
+    c.round_rect(dx + 20, dy + 20, 8, 8, 4, C_ACCENT);
+    c.text(dx + 36, dy + 14, title, 2, C_TEXT, None);
     if d.mode == DLG_MODE_SAVE {
         c.text(dx + 470, dy + 18, "Up/Down select", 2, C_MUTED, None);
     }
     // Close [X] in the header.
     let (cx, cy, cw, ch) = (DLG_W - 52, 8, 36, 28);
-    c.fill_rect(dx + cx, dy + cy, cw, ch, 0x2B3F58);
-    c.outline(dx + cx, dy + cy, cw, ch, 1, 0x45648A);
+    c.round_rect(dx + cx, dy + cy, cw, ch, 9, 0x1B2538);
+    c.round_outline(dx + cx, dy + cy, cw, ch, 9, 1, 0x2C3A54);
     c.text(dx + cx + 10, dy + cy + 6, "X", 2, C_TEXT, None);
+    c.fill_rect(dx + 20, dy + 46, DLG_W - 40, 1, C_DIVIDER);
 
     // Current folder path.
     c.text(dx + 20, dy + 51, "Folder:", 2, C_MUTED, None);
@@ -660,8 +666,8 @@ fn paint_dialog(c: &mut Canvas, d: &SaveDialog) {
     draw_dlg_button(c, 192, 78, 176, 34, "New Folder", false, nav_enabled);
 
     // Folder contents list.
-    c.fill_rect(dx + 16, dy + 120, 728, 180, 0x091321);
-    c.outline(dx + 16, dy + 120, 728, 180, 1, C_CARD_BORDER);
+    c.round_rect(dx + 16, dy + 120, 728, 180, 10, C_INPUT);
+    c.round_outline(dx + 16, dy + 120, 728, 180, 10, 1, C_CARD_BORDER);
     let mut row = 0usize;
     if d.folder_id != 0 {
         c.text(dx + 30, dy + 125, "[DIR]  ..", 2, C_ACCENT, None);
@@ -676,8 +682,8 @@ fn paint_dialog(c: &mut Canvas, d: &SaveDialog) {
         let y = dy + 122 + r as i32 * DLG_ROW_H + 3;
         let selected = d.sel == Some(idx);
         if selected {
-            c.fill_rect(dx + 18, row_y, 724, DLG_ROW_H, 0x1C3A55);
-            c.fill_rect(dx + 18, row_y, 4, DLG_ROW_H, C_ACCENT);
+            c.round_rect(dx + 20, row_y + 1, 720, DLG_ROW_H - 2, 6, C_SELECT);
+            c.round_rect(dx + 20, row_y + 1, 4, DLG_ROW_H - 2, 2, C_ACCENT);
         }
         let mut tb = TextBuf::new();
         if e.is_dir {
@@ -701,7 +707,7 @@ fn paint_dialog(c: &mut Canvas, d: &SaveDialog) {
     let _ = core::fmt::write(&mut pb, format_args!("Page {}/{}", d.page + 1, pages));
     c.text(dx + 104, dy + 310, pb.as_str(), 2, C_MUTED, None);
     if d.message_len > 0 {
-        let color = if d.message_err { 0xFF8A8A } else { 0x6EE7A8 };
+        let color = if d.message_err { C_RED } else { C_GREEN };
         draw_ellipsis(c, dx + 332, dy + 310, d.message_str(), 25, 2, color);
     }
 
@@ -712,8 +718,8 @@ fn paint_dialog(c: &mut Canvas, d: &SaveDialog) {
         "Folder name:"
     };
     c.text(dx + 20, dy + 351, label, 2, C_TEXT, None);
-    c.fill_rect(dx + 220, dy + 342, 380, 34, 0x091321);
-    c.outline(dx + 220, dy + 342, 380, 34, 2, C_ACCENT);
+    c.round_rect(dx + 220, dy + 342, 380, 34, 10, C_INPUT);
+    c.round_outline(dx + 220, dy + 342, 380, 34, 10, 2, C_ACCENT);
     let (buf, len) = if d.mode == DLG_MODE_SAVE {
         (&d.filename[..], d.filename_len)
     } else {
@@ -1135,18 +1141,16 @@ pub fn paint_release(state: &mut PaintState) {
 
 fn draw_swatch(c: &mut Canvas, i: usize, selected: bool) {
     let (x, y, w, h) = swatch_rect(i);
-    c.fill_rect(x - 3, y - 3, w + 6, h + 6, if selected { C_ACCENT } else { 0x1B3048 });
-    c.fill_rect(x, y, w, h, PALETTE[i]);
+    c.round_rect(x - 3, y - 3, w + 6, h + 6, 10, if selected { C_ACCENT } else { 0x1B3048 });
+    c.round_rect(x, y, w, h, 7, PALETTE[i]);
 }
 
 pub fn paint_render(state: &PaintState) {
     let mut c = Canvas::new(&mut APP_BUF.get()[..], APP_W, APP_H);
     c.clear(C_APP_BG);
-    c.fill_rect(0, 0, APP_W, 5, C_ACCENT);
-    c.outline(0, 0, APP_W, APP_H, 2, C_CARD_BORDER);
 
     c.text(24, 18, "RustOS Paint", 2, C_TEXT, None);
-    c.text(226, 20, "drag to draw  -  colour & brush", 2, C_MUTED, None);
+    c.text(238, 18, "drag to draw - colour & brush", 2, C_MUTED, None);
     {
         let mut fb = TextBuf::new();
         let _ = core::fmt::write(&mut fb, format_args!("file: {}", state.last_name_str()));
@@ -1154,7 +1158,7 @@ pub fn paint_render(state: &PaintState) {
     }
 
     // Canvas frame + persistent canvas bitmap.
-    c.fill_rect(CANVAS_X - 2, CANVAS_Y - 2, PAINT_W + 4, PAINT_H + 4, C_CARD_BORDER);
+    c.round_rect(CANVAS_X - 3, CANVAS_Y - 3, PAINT_W + 6, PAINT_H + 6, 10, C_CARD_BORDER);
     {
         let src = PAINT_BUF.get();
         let n = (PAINT_W as usize) * (PAINT_H as usize);
@@ -1162,8 +1166,8 @@ pub fn paint_render(state: &PaintState) {
     }
 
     // Right-hand tool panel.
-    c.fill_rect(PANEL_X, 60, 244, 408, C_CARD);
-    c.outline(PANEL_X, 60, 244, 408, 2, C_CARD_BORDER);
+    c.round_rect(PANEL_X, 60, 244, 408, 14, C_CARD);
+    c.round_outline(PANEL_X, 60, 244, 408, 14, 1, C_CARD_BORDER);
 
     c.text(SWATCH_X, 68, "COLOUR", 2, C_MUTED, None);
     for i in 0..PALETTE.len() {
@@ -1176,31 +1180,31 @@ pub fn paint_render(state: &PaintState) {
         let (x, y, w, h) = brush_rect(i);
         let sel = state.brush == BRUSH_RADII[i];
         let (fill, border, txt) = if sel {
-            (0x1C4763, C_ACCENT, 0xFFFFFF)
+            (0x1B3350, C_ACCENT, 0xFFFFFF)
         } else {
-            (0x18273A, 0x34506F, C_TEXT)
+            (0x17223A, 0x2B3C5C, C_TEXT)
         };
-        c.fill_rect(x, y, w, h, fill);
-        c.outline(x, y, w, h, 1, border);
+        let r = (h / 3).clamp(5, 11).min(w / 2);
+        c.round_rect(x, y, w, h, r, fill);
+        c.round_outline(x, y, w, h, r, 1, border);
         c.text(x + (w - 16) / 2, y + (h - 16) / 2, labels[i], 2, txt, None);
     }
 
     // Save BMP to the RSFS filesystem.
-    c.fill_rect(SAVE_X, SAVE_Y, SAVE_W, SAVE_H, 0x173D2B);
-    c.outline(SAVE_X, SAVE_Y, SAVE_W, SAVE_H, 1, 0x2F7D5B);
+    c.round_rect(SAVE_X, SAVE_Y, SAVE_W, SAVE_H, 12, 0x14325A);
+    c.round_outline(SAVE_X, SAVE_Y, SAVE_W, SAVE_H, 12, 1, C_ACCENT);
     let sw = 11 * 16; // "Save BMP..."
     c.text(
         SAVE_X + (SAVE_W - sw) / 2,
         SAVE_Y + (SAVE_H - 16) / 2,
         "Save BMP...",
         2,
-        0xD9FBE9,
+        0xEAF5FF,
         None,
     );
 
-    let (fill, border) = (0x4A1F2A, 0x8C4455);
-    c.fill_rect(CLEAR_X, CLEAR_Y, CLEAR_W, CLEAR_H, fill);
-    c.outline(CLEAR_X, CLEAR_Y, CLEAR_W, CLEAR_H, 1, border);
+    c.round_rect(CLEAR_X, CLEAR_Y, CLEAR_W, CLEAR_H, 12, 0x3A1B24);
+    c.round_outline(CLEAR_X, CLEAR_Y, CLEAR_W, CLEAR_H, 12, 1, 0xC9505A);
     let cw = 12 * 16; // "Clear canvas"
     c.text(
         CLEAR_X + (CLEAR_W - cw) / 2,
@@ -1215,9 +1219,9 @@ pub fn paint_render(state: &PaintState) {
         1 => {
             let mut sb = TextBuf::new();
             let _ = core::fmt::write(&mut sb, format_args!("Saved {} KiB", state.save_kib));
-            c.text(824, 446, sb.as_str(), 2, 0x6EE7A8, None);
+            c.text(824, 446, sb.as_str(), 2, C_GREEN, None);
         }
-        2 => c.text(824, 446, "Save failed", 2, 0xFF8A8A, None),
+        2 => c.text(824, 446, "Save failed", 2, C_RED, None),
         3 => c.text(824, 446, "Saving...", 2, C_ACCENT, None),
         _ => c.text(824, 446, "760 x 420 px", 2, C_MUTED, None),
     }
@@ -1417,15 +1421,13 @@ pub fn clock_render() {
     let now = crate::rtc::now();
     let mut c = Canvas::new(&mut APP_BUF.get()[..], APP_W, APP_H);
     c.clear(C_APP_BG);
-    c.fill_rect(0, 0, APP_W, 5, C_ACCENT);
-    c.outline(0, 0, APP_W, APP_H, 2, C_CARD_BORDER);
 
     // Left card: analog clock face.
-    c.fill_rect(24, 24, 452, 452, C_CARD);
-    c.outline(24, 24, 452, 452, 2, C_CARD_BORDER);
+    c.round_rect(24, 24, 452, 452, 18, C_CARD);
+    c.round_outline(24, 24, 452, 452, 18, 1, C_CARD_BORDER);
     let (ox, oy) = (250, 250);
-    c.disc(ox, oy, 178, 0x10243C);
-    c.circle(ox, oy, 178, 3, C_ACCENT);
+    c.round_rect(ox - 178, oy - 178, 356, 356, 178, 0x0F1A2E);
+    c.round_outline(ox - 178, oy - 178, 356, 356, 178, 2, C_ACCENT);
     c.circle(ox, oy, 166, 1, 0x24486E);
     c.circle(ox, oy, 124, 1, 0x1C3A5A);
 
@@ -1474,8 +1476,8 @@ pub fn clock_render() {
     c.disc(ox, oy, 4, C_APP_BG);
 
     // Right card: large digital time and date.
-    c.fill_rect(496, 24, 560, 452, C_CARD);
-    c.outline(496, 24, 560, 452, 2, C_CARD_BORDER);
+    c.round_rect(496, 24, 560, 452, 18, C_CARD);
+    c.round_outline(496, 24, 560, 452, 18, 1, C_CARD_BORDER);
     c.text(524, 50, "UTC TIME", 2, C_MUTED, None);
 
     let mut tb = TextBuf::new();
@@ -1484,19 +1486,21 @@ pub fn clock_render() {
             use core::fmt::Write;
             let _ = write!(tb, "{:02}:{:02}:{:02}", t.hour, t.minute, t.second);
             c.text(524, 86, tb.as_str(), 5, C_TEXT, None);
-            c.fill_rect(524, 148, 500, 2, 0x24486E);
+            c.fill_rect(524, 148, 500, 2, C_DIVIDER);
 
             let mut db = TextBuf::new();
             let _ = write!(db, "{:04}-{:02}-{:02}", t.year, t.month, t.day);
             c.text(524, 174, db.as_str(), 3, C_ACCENT, None);
             c.text(824, 178, weekday_name(t.year, t.month, t.day), 2, C_TEXT, None);
 
-            c.fill_rect(524, 232, 500, 2, 0x24486E);
+            c.fill_rect(524, 232, 500, 2, C_DIVIDER);
             c.text(524, 252, "SECOND", 2, C_MUTED, None);
             let total = 500;
             let fillw = (total * (t.second as i32)) / 60;
-            c.fill_rect(524, 280, total, 12, C_BAR_BG);
-            c.fill_rect(524, 280, fillw, 12, C_ACCENT);
+            c.round_rect(524, 280, total, 12, 6, C_BAR_BG);
+            if fillw > 0 {
+                c.round_rect(524, 280, fillw, 12, 6, C_ACCENT);
+            }
 
             c.text(524, 322, "RUSTOS DESKTOP CLOCK", 2, C_MUTED, None);
             c.text(524, 356, "Hardware: CMOS RTC (UTC)", 2, C_TEXT, None);
@@ -1561,8 +1565,6 @@ pub fn monitor_tick(state: &mut MonitorState, ticks: u64) -> bool {
 pub fn monitor_render(state: &MonitorState) {
     let mut c = Canvas::new(&mut APP_BUF.get()[..], APP_W, APP_H);
     c.clear(C_APP_BG);
-    c.fill_rect(0, 0, APP_W, 5, C_ACCENT);
-    c.outline(0, 0, APP_W, APP_H, 2, C_CARD_BORDER);
 
     c.text(28, 18, "System Monitor", 2, C_TEXT, None);
     let ticks = TICKS.load(Ordering::Relaxed);
@@ -1581,8 +1583,8 @@ pub fn monitor_render(state: &MonitorState) {
     }
 
     // Left card: metric rows.
-    c.fill_rect(24, 56, 500, 420, C_CARD);
-    c.outline(24, 56, 500, 420, 2, C_CARD_BORDER);
+    c.round_rect(24, 56, 500, 420, 16, C_CARD);
+    c.round_outline(24, 56, 500, 420, 16, 1, C_CARD_BORDER);
 
     let string_rows: [( &str, TextBuf, u32); 11] = build_rows(ticks, &ub, &rb);
     let mut y = 74;
@@ -1593,17 +1595,17 @@ pub fn monitor_render(state: &MonitorState) {
     }
 
     // Right top card: IRQ activity bar graph.
-    c.fill_rect(540, 56, 516, 276, C_CARD);
-    c.outline(540, 56, 516, 276, 2, C_CARD_BORDER);
+    c.round_rect(540, 56, 516, 276, 16, C_CARD);
+    c.round_outline(540, 56, 516, 276, 16, 1, C_CARD_BORDER);
     c.text(560, 72, "IRQ ACTIVITY (mouse + keyboard)", 2, C_MUTED, None);
     let gx = 560;
     let gy = 108;
     let gw = 476;
     let gh = 196;
-    c.fill_rect(gx, gy, gw, gh, 0x091320);
+    c.round_rect(gx, gy, gw, gh, 10, C_INPUT);
     for i in 1..4 {
         let ly = gy + gh * i / 4;
-        c.fill_rect(gx, ly, gw, 1, 0x1A314C);
+        c.fill_rect(gx + 10, ly, gw - 20, 1, C_DIVIDER);
     }
     let max_val = state.history.iter().copied().max().unwrap_or(0).max(8) as i32;
     let slot = gw / state.history.len() as i32;
@@ -1615,7 +1617,7 @@ pub fn monitor_render(state: &MonitorState) {
         let h = ((val as i32) * (gh - 4) / max_val).max(2);
         let bx = gx + i as i32 * slot;
         let color = if i >= state.history.len() - 4 { C_ACCENT } else { 0x2F86C4 };
-        c.fill_rect(bx, gy + gh - h, bar_w, h, color);
+        c.round_rect(bx, gy + gh - h, bar_w, h, 2, color);
     }
     let mut mb = TextBuf::new();
     {
@@ -1625,8 +1627,8 @@ pub fn monitor_render(state: &MonitorState) {
     c.text(560, 310, mb.as_str(), 2, C_MUTED, None);
 
     // Bottom cards: packet / key counters.
-    c.fill_rect(540, 344, 248, 132, C_CARD);
-    c.outline(540, 344, 248, 132, 2, C_CARD_BORDER);
+    c.round_rect(540, 344, 248, 132, 16, C_CARD);
+    c.round_outline(540, 344, 248, 132, 16, 1, C_CARD_BORDER);
     c.text(560, 358, "MOUSE IRQS", 2, C_MUTED, None);
     let mut pb = TextBuf::new();
     {
@@ -1641,8 +1643,8 @@ pub fn monitor_render(state: &MonitorState) {
     }
     c.text(560, 438, ib.as_str(), 2, C_MUTED, None);
 
-    c.fill_rect(812, 344, 244, 132, C_CARD);
-    c.outline(812, 344, 244, 132, 2, C_CARD_BORDER);
+    c.round_rect(812, 344, 244, 132, 16, C_CARD);
+    c.round_outline(812, 344, 244, 132, 16, 1, C_CARD_BORDER);
     c.text(832, 358, "KEY IRQS", 2, C_MUTED, None);
     let mut kb = TextBuf::new();
     {
@@ -1924,18 +1926,16 @@ pub fn snake_click(state: &mut SnakeState, lx: i32, ly: i32, ticks: u64) -> bool
 pub fn snake_render(state: &SnakeState) {
     let mut c = Canvas::new(&mut APP_BUF.get()[..], APP_W, APP_H);
     c.clear(C_APP_BG);
-    c.fill_rect(0, 0, APP_W, 5, C_ACCENT);
-    c.outline(0, 0, APP_W, APP_H, 2, C_CARD_BORDER);
-    c.text(28, 20, "Snake", 2, C_TEXT, None);
-    c.text(120, 22, "RustOS edition", 2, C_MUTED, None);
+    c.text(28, 18, "Snake", 2, C_TEXT, None);
+    c.text(136, 18, "RustOS edition", 2, C_MUTED, None);
 
     // Board frame and checker cells.
     let bw = GRID_W * CELL;
     let bh = GRID_H * CELL;
-    c.fill_rect(BOARD_X - 4, BOARD_Y - 4, bw + 8, bh + 8, C_CARD_BORDER);
+    c.round_rect(BOARD_X - 4, BOARD_Y - 4, bw + 8, bh + 8, 12, C_CARD_BORDER);
     for gy in 0..GRID_H {
         for gx in 0..GRID_W {
-            let color = if (gx + gy) % 2 == 0 { 0x0E1C2E } else { 0x0C1828 };
+            let color = if (gx + gy) % 2 == 0 { 0x101B2D } else { 0x0C1423 };
             c.fill_rect(BOARD_X + gx * CELL, BOARD_Y + gy * CELL, CELL, CELL, color);
         }
     }
@@ -1957,8 +1957,8 @@ pub fn snake_render(state: &SnakeState) {
         } else {
             (0x2B9160, 0x3CB97D)
         };
-        c.fill_rect(px + 2, py + 2, CELL - 4, CELL - 4, outer);
-        c.fill_rect(px + 5, py + 5, CELL - 10, CELL - 10, inner);
+        c.round_rect(px + 2, py + 2, CELL - 4, CELL - 4, 6, outer);
+        c.round_rect(px + 5, py + 5, CELL - 10, CELL - 10, 4, inner);
     }
     // Eyes on the head.
     if state.len > 0 {
@@ -1971,17 +1971,17 @@ pub fn snake_render(state: &SnakeState) {
             2 => (10, CELL - 8),
             _ => (6, 10),
         };
-        c.fill_rect(px + ex - 1, py + ey - 1, 4, 4, 0x0B1524);
+        c.round_rect(px + ex - 1, py + ey - 1, 4, 4, 2, C_APP_BG);
         if state.dir == 0 || state.dir == 2 {
-            c.fill_rect(px + CELL - ex - 3, py + ey - 1, 4, 4, 0x0B1524);
+            c.round_rect(px + CELL - ex - 3, py + ey - 1, 4, 4, 2, C_APP_BG);
         } else {
-            c.fill_rect(px + ex - 1, py + CELL - ey - 3, 4, 4, 0x0B1524);
+            c.round_rect(px + ex - 1, py + CELL - ey - 3, 4, 4, 2, C_APP_BG);
         }
     }
 
     // Right panel.
-    c.fill_rect(672, 56, 384, 420, C_CARD);
-    c.outline(672, 56, 384, 420, 2, C_CARD_BORDER);
+    c.round_rect(672, 56, 384, 420, 16, C_CARD);
+    c.round_outline(672, 56, 384, 420, 16, 1, C_CARD_BORDER);
 
     c.text(696, 72, "SCORE", 2, C_MUTED, None);
     let mut sb = TextBuf::new();
@@ -1999,7 +1999,7 @@ pub fn snake_render(state: &SnakeState) {
     }
     c.text(900, 96, bb.as_str(), 4, C_TEXT, None);
 
-    c.fill_rect(696, 150, 336, 2, 0x24486E);
+    c.fill_rect(696, 150, 336, 2, C_DIVIDER);
     let mut lb = TextBuf::new();
     {
         use core::fmt::Write;
@@ -2014,8 +2014,8 @@ pub fn snake_render(state: &SnakeState) {
     } else {
         ("RUNNING", C_GREEN)
     };
-    c.fill_rect(696, 198, 336, 44, 0x0A1320);
-    c.outline(696, 198, 336, 44, 1, C_CARD_BORDER);
+    c.round_rect(696, 198, 336, 44, 14, C_INPUT);
+    c.round_outline(696, 198, 336, 44, 14, 1, C_CARD_BORDER);
     let sw = status.len() as i32 * 16;
     c.text(696 + (336 - sw) / 2, 212, status, 2, color, None);
 
@@ -2024,8 +2024,8 @@ pub fn snake_render(state: &SnakeState) {
     c.text(696, 316, "Space  restarts game", 2, C_MUTED, None);
 
     // Restart button.
-    c.fill_rect(RESTART_X, RESTART_Y, RESTART_W, RESTART_H, 0x1C4763);
-    c.outline(RESTART_X, RESTART_Y, RESTART_W, RESTART_H, 1, C_ACCENT);
+    c.round_rect(RESTART_X, RESTART_Y, RESTART_W, RESTART_H, 14, 0x14325A);
+    c.round_outline(RESTART_X, RESTART_Y, RESTART_W, RESTART_H, 14, 1, C_ACCENT);
     let rw = 7 * 16;
     c.text(
         RESTART_X + (RESTART_W - rw) / 2,

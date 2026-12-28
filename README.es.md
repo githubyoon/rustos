@@ -46,15 +46,21 @@ UEFI (OVMF / firmware real) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/m
 - **Escritorio GUI**: un escritorio personalizado dibujado directamente sobre un
   framebuffer de 1280x800 por defecto (la disposición de ventanas, dock y aplicaciones se
   recalcula al cambiar la resolución en tiempo de ejecución, y los lienzos de las
-  aplicaciones se escalan automáticamente en pantallas pequeñas).
-  - Barra de estado superior: logotipo/versión de RustOS, modo de ratón (`vmmouse abs` /
-    `PS/2 mouse`), reloj UTC en vivo del CMOS RTC (actualizado cada segundo).
-  - Cromo de ventana compartido: barra de título, sombra y borde sin esquinas redondeadas,
-    con una sola aplicación activa a la vez. Arrastrar la barra de título mueve la ventana
-    conservando el estado de la aplicación y el texto de desplazamiento; `X` la cierra y el
-    botón del dock la reabre. Volver a pulsar el botón activo del dock oculta la ventana.
-    Los botones de la barra de título la minimizan o maximizan/restauran; arrastre la esquina
-    inferior derecha para cambiar su tamaño.
+  aplicaciones se escalan automáticamente en pantallas pequeñas). Usa un tema oscuro moderno
+  «midnight glass» con esquinas redondeadas, sombras suaves y colores de acento por
+  aplicación; las aplicaciones integradas y el asistente de cuentas del primer arranque
+  comparten la misma paleta de tarjetas, botones, campos de entrada y listas redondeados.
+  - Barra de estado superior: mosaico redondeado de logotipo/versión de RustOS, píldora de
+    modo de ratón (`vmmouse abs` / `PS/2 mouse`) con punto de estado y píldora de reloj UTC
+    en vivo del CMOS RTC (actualizado cada segundo).
+  - Cromo de ventana compartido: ventana «midnight glass» con esquinas redondeadas y sombra
+    suave, icono de título del color de cada aplicación y botones redondeados de barra de
+    título con resaltado al pasar el ratón, con una sola aplicación activa a la vez. Arrastrar
+    la barra de título mueve la ventana conservando el estado de la aplicación y el texto de
+    desplazamiento; `X` la cierra y el botón del dock la reabre. Volver a pulsar el botón
+    activo del dock oculta la ventana y muestra una discreta tarjeta de ayuda que señala al
+    dock. Los botones de la barra de título la minimizan o maximizan/restauran; arrastre la
+    esquina inferior derecha para cambiar su tamaño.
   - Aplicaciones integradas (se cambian pulsando los botones del dock):
     - `Terminal`: viewport de consola de texto (72x32 caracteres por defecto) y shell. Use la rueda del ratón o Page Up/Down para recorrer hasta 512 líneas del historial.
       Arrastre sobre el texto para seleccionarlo; `Ctrl+Shift+C` lo copia al portapapeles interno de RustOS y `Ctrl+Shift+V` lo pega en el shell.
@@ -83,10 +89,11 @@ UEFI (OVMF / firmware real) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/m
     - `Snake`: juego de serpiente en rejilla de 24x16. Flechas/WASD para moverse, `P` para
       pausar y Espacio/Enter o el botón `Restart` tras game over. Muestra puntuación,
       récord y longitud.
-  - Dock inferior: botones `Terminal`, `Files`, `Paint`, `Clock`, `Monitor`, `Snake`,
-    `Help`, `Clear`, `Reboot`, `Shutdown` con resaltado al pasar el ratón/pulsar. Los
-    botones de comando (`Help`/`Clear`/`Reboot`/`Shutdown`) cambian al terminal y ejecutan
-    comandos del shell; reabren la ventana aunque esté cerrada.
+  - Dock inferior: dock flotante de esquinas redondeadas con botones `Terminal`, `Files`,
+    `Paint`, `Clock`, `Monitor`, `Snake`, `Help`, `Clear`, `Reboot`, `Shutdown`, puntos de
+    color por aplicación y resaltado al pasar el ratón/pulsar (el botón de la aplicación
+    activa permanece iluminado). Los botones de comando (`Help`/`Clear`/`Reboot`/`Shutdown`)
+    cambian al terminal y ejecutan comandos del shell; reabren la ventana aunque esté cerrada.
   - Los marcos de las aplicaciones se renderizan en un búfer fuera de pantalla de 1080x500 y
     se vuelcan de una vez; al arrastrar se copian los píxeles existentes, así que las
     actualizaciones no parpadean. En VMware SVGA solo se envía el cuadro delimitador de los

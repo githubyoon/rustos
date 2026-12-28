@@ -11,7 +11,7 @@ use crate::keyboard::{KEY_DOWN, KEY_LEFT, KEY_RIGHT, KEY_UP};
 
 use super::{
     dlg_rect_hit, draw_btn_at, draw_ellipsis, name_char_ok, sort_entries, TextBuf, APP_BUF, APP_H,
-    APP_W, C_ACCENT, C_APP_BG, C_CARD_BORDER, C_MUTED, C_TEXT,
+    APP_W, C_ACCENT, C_APP_BG, C_CARD_BORDER, C_GREEN, C_INPUT, C_MUTED, C_RED, C_SELECT, C_TEXT,
 };
 
 const F_BTN_Y: i32 = 88;
@@ -760,13 +760,11 @@ pub fn files_key(state: &mut FilesState, key: u8) -> bool {
 pub fn files_render(state: &FilesState) {
     let mut c = Canvas::new(&mut APP_BUF.get()[..], APP_W, APP_H);
     c.clear(C_APP_BG);
-    c.fill_rect(0, 0, APP_W, 5, C_ACCENT);
-    c.outline(0, 0, APP_W, APP_H, 2, C_CARD_BORDER);
 
     c.text(24, 18, "RustOS Files", 2, C_TEXT, None);
     c.text(
-        210,
-        20,
+        238,
+        18,
         "browse, organize and manage RSFS folders",
         2,
         C_MUTED,
@@ -774,8 +772,8 @@ pub fn files_render(state: &FilesState) {
     );
 
     // Current path bar.
-    c.fill_rect(20, 48, 1040, 32, 0x091321);
-    c.outline(20, 48, 1040, 32, 1, C_CARD_BORDER);
+    c.round_rect(20, 48, 1040, 32, 10, C_INPUT);
+    c.round_outline(20, 48, 1040, 32, 10, 1, C_CARD_BORDER);
     let path = crate::rsfs::dir_path(state.folder_id).unwrap_or_else(|_| String::from("/"));
     let mut pb = TextBuf::new();
     let _ = core::fmt::write(&mut pb, format_args!("Folder: {}", path));
@@ -809,8 +807,8 @@ pub fn files_render(state: &FilesState) {
     }
 
     // Entry list.
-    c.fill_rect(F_LIST_X, F_LIST_Y, F_LIST_W, 260, 0x091321);
-    c.outline(F_LIST_X, F_LIST_Y, F_LIST_W, 260, 1, C_CARD_BORDER);
+    c.round_rect(F_LIST_X, F_LIST_Y, F_LIST_W, 260, 12, C_INPUT);
+    c.round_outline(F_LIST_X, F_LIST_Y, F_LIST_W, 260, 12, 1, C_CARD_BORDER);
     let mut row = 0usize;
     if state.folder_id != 0 {
         c.text(32, F_LIST_Y + 5, "[D] ..", 2, C_ACCENT, None);
@@ -832,8 +830,8 @@ pub fn files_render(state: &FilesState) {
         let ty = row_y + 5;
         let selected = state.sel == Some(idx);
         if selected {
-            c.fill_rect(F_LIST_X + 2, row_y, F_LIST_W - 4, F_ROW_H, 0x1C3A55);
-            c.fill_rect(F_LIST_X + 2, row_y, 4, F_ROW_H, C_ACCENT);
+            c.round_rect(F_LIST_X + 4, row_y + 1, F_LIST_W - 8, F_ROW_H - 2, 6, C_SELECT);
+            c.round_rect(F_LIST_X + 4, row_y + 1, 4, F_ROW_H - 2, 2, C_ACCENT);
         }
         let mut lb = TextBuf::new();
         let name_color = if selected {
@@ -885,7 +883,7 @@ pub fn files_render(state: &FilesState) {
     // Input prompt or status line.
     if state.mode == F_MODE_BROWSE {
         if state.message_len > 0 {
-            let color = if state.message_err { 0xFF8A8A } else { 0x6EE7A8 };
+            let color = if state.message_err { C_RED } else { C_GREEN };
             draw_ellipsis(&mut c, 24, 410, state.message_str(), 61, 2, color);
         } else if let Some(idx) = state.sel {
             if let Some(e) = state.entries.get(idx) {
@@ -932,8 +930,8 @@ pub fn files_render(state: &FilesState) {
             "Rename to:"
         };
         c.text(24, 410, label, 2, C_TEXT, None);
-        c.fill_rect(220, 400, 420, 34, 0x091321);
-        c.outline(220, 400, 420, 34, 2, C_ACCENT);
+        c.round_rect(220, 400, 420, 34, 10, C_INPUT);
+        c.round_outline(220, 400, 420, 34, 10, 2, C_ACCENT);
         let max_vis = 22usize;
         let start_ch = state.input_len.saturating_sub(max_vis);
         let shown = core::str::from_utf8(&state.input[start_ch..state.input_len]).unwrap_or("");

@@ -17,12 +17,12 @@ use font8x8::UnicodeFonts;
 use spin::{Mutex, MutexGuard};
 
 const COLOR_FG: u32 = 0xE0E0E0;
-const COLOR_BG: u32 = 0x101018;
+const COLOR_BG: u32 = 0x0E1524;
 
 const MAX_COLS: usize = 160;
 const MAX_ROWS: usize = 100;
 const HISTORY_LINES: usize = 512;
-const SELECTION_BG: u32 = 0x356487;
+const SELECTION_BG: u32 = 0x2B5B8C;
 
 /// Reference desktop dimensions corresponding to 1.0x UI scale (1000 per-mille).
 pub const BASE_W: usize = 1280;
@@ -269,6 +269,41 @@ impl FbConsole {
             let p = self.base.add((y * self.stride + x) * 4) as *mut u32;
             ptr::write_volatile(p, color);
         }
+    }
+
+    #[inline]
+    fn get_pixel(&self, x: usize, y: usize) -> u32 {
+        if x >= self.width || y >= self.height {
+            return 0;
+        }
+        unsafe {
+            let p = self.base.add((y * self.stride + x) * 4) as *const u32;
+            ptr::read_volatile(p)
+        }
+    }
+
+    #[inline]
+    fn blend_pixel_rgb(&mut self, x: usize, y: usize, rgb: u32, alpha: u32) {
+        if x >= self.width || y >= self.height || alpha == 0 {
+            return;
+        }
+        if alpha >= 255 {
+            let color = self.encode(rgb);
+            self.put_pixel(x, y, color);
+            return;
+        }
+        let dst = decode_rgb_with(self.get_pixel(x, y), self.is_rgb);
+        let a = alpha.min(255);
+        let ia = 255 - a;
+        let mut out = 0u32;
+        for shift in [16u32, 8, 0] {
+            let s = (rgb >> shift) & 0xFF;
+            let d = (dst >> shift) & 0xFF;
+            let v = (s * a + d * ia + 127) / 255;
+            out |= (v & 0xFF) << shift;
+        }
+        let color = self.encode(out);
+        self.put_pixel(x, y, color);
     }
 
     fn fill_rect(&mut self, x: usize, y: usize, w: usize, h: usize, color: u32) {
@@ -742,6 +777,8 @@ impl FbConsole {
         let h = h.min(self.height - y).max(1);
         let cols = (w / (8 * self.scale)).max(1).min(MAX_COLS);
         let rows = (h / (8 * self.scale)).max(1).min(MAX_ROWS);
+        let old_cols = self.cols;
+        let old_rows = self.rows;
         let geometry_changed = cols != self.cols || rows != self.rows;
         self.view_x = x;
         self.view_y = y;
@@ -751,15 +788,22 @@ impl FbConsole {
         self.rows = rows;
         self.selection = None;
         if geometry_changed {
-            self.col = 0;
-            self.row = 0;
+            // Keep the overlapping visible text (and scrollback) when the
+            // window is maximized, restored or resized; only the newly
+            // exposed rows/columns start blank.
             for r in 0..MAX_ROWS {
                 for c in 0..MAX_COLS {
-                    self.cells[r][c] = b' ';
+                    if r >= rows || c >= cols || r >= old_rows || c >= old_cols {
+                        self.cells[r][c] = b' ';
+                    }
                 }
             }
-            self.history_head = 0;
-            self.history_len = 0;
+            if self.row >= rows {
+                self.row = rows - 1;
+            }
+            if self.col >= cols {
+                self.col = cols - 1;
+            }
             self.scroll_offset = 0;
         }
     }
@@ -1408,6 +1452,85 @@ pub struct Frame {
     guard: MutexGuard<'static, Option<FbConsole>>,
 }
 
+#[inline]
+pub(crate) fn lerp_rgb(a: u32, b: u32, num: i32, den: i32) -> u32 {
+    let t = num.clamp(0, den.max(1)).max(0) as u64;
+    let d = den.max(1) as u64;
+    let mut out = 0u32;
+    for shift in [16u32, 8, 0] {
+        let ca = ((a >> shift) & 0xFF) as u64;
+        let cb = ((b >> shift) & 0xFF) as u64;
+        let c = (ca * (d - t) + cb * t) / d;
+        out |= ((c & 0xFF) as u32) << shift;
+    }
+    out
+}
+
+/// 4x4 supersampled coverage (0..=16) of a pixel inside the quarter-disc of
+/// radius `r`; `px`/`py` are distances in pixels from the corner edges.
+pub(crate) fn round_coverage(px: i32, py: i32, r: i32) -> u32 {
+    if r <= 0 {
+        return 16;
+    }
+    let c = r * 4;
+    let r2 = c * c;
+    let mut hits = 0u32;
+    for &sy in &[2, 6, 10, 14] {
+        let dy = c - (py * 4 + sy);
+        let dy2 = dy * dy;
+        if dy2 > r2 {
+            continue;
+        }
+        for &sx in &[2, 6, 10, 14] {
+            let dx = c - (px * 4 + sx);
+            if dx * dx + dy2 <= r2 {
+                hits += 1;
+            }
+        }
+    }
+    hits
+}
+
+/// Horizontal span `(left, right)` of row `ry` in a rounded rectangle.
+pub(crate) fn round_span(w: i32, h: i32, r: i32, ry: i32) -> (i32, i32) {
+    let r = r.max(0).min(w / 2).min(h / 2);
+    if r <= 1 || (ry >= r && ry < h - r) {
+        return (0, w);
+    }
+    let yy = if ry < r { ry } else { h - 1 - ry };
+    let dy2 = 2 * r - (2 * yy + 1);
+    let rr = 4 * r * r;
+    let mut inset = 0;
+    while inset < r {
+        let dx2 = 2 * r - (2 * inset + 1);
+        if dx2 * dx2 + dy2 * dy2 <= rr {
+            break;
+        }
+        inset += 1;
+    }
+    (inset, w - inset)
+}
+
+fn fill_clipped(c: &mut FbConsole, x: i32, y: i32, w: i32, h: i32, rgb: u32) {
+    if w <= 0 || h <= 0 {
+        return;
+    }
+    let x0 = x.max(0);
+    let y0 = y.max(0);
+    let x1 = (x + w).min(c.width as i32);
+    let y1 = (y + h).min(c.height as i32);
+    if x0 >= x1 || y0 >= y1 {
+        return;
+    }
+    c.fill_rect_rgb(
+        x0 as usize,
+        y0 as usize,
+        (x1 - x0) as usize,
+        (y1 - y0) as usize,
+        rgb,
+    );
+}
+
 impl Frame {
     fn console(&mut self) -> Option<&mut FbConsole> {
         self.guard.as_mut()
@@ -1424,6 +1547,160 @@ impl Frame {
             let x2 = (x as i32 + w).min(c.width as i32).max(0) as usize;
             let y2 = (y as i32 + h).min(c.height as i32).max(0) as usize;
             c.fill_rect_rgb(x, y, x2.saturating_sub(x), y2.saturating_sub(y), rgb);
+        }
+    }
+
+    /// Anti-aliased rounded rectangle filled with one colour.
+    pub fn round_rect(&mut self, x: i32, y: i32, w: i32, h: i32, r: i32, rgb: u32) {
+        if w <= 0 || h <= 0 {
+            return;
+        }
+        let r = r.max(0).min(w / 2).min(h / 2);
+        if r <= 1 {
+            self.rect(x, y, w, h, rgb);
+            return;
+        }
+        let Some(c) = self.console() else { return; };
+        let cw = w - 2 * r;
+        for ry in 0..h {
+            let yy = y + ry;
+            if yy < 0 || yy >= c.height as i32 {
+                continue;
+            }
+            let top = ry < r;
+            let bottom = ry >= h - r;
+            if !top && !bottom {
+                fill_clipped(c, x, yy, w, 1, rgb);
+                continue;
+            }
+            if cw > 0 {
+                fill_clipped(c, x + r, yy, cw, 1, rgb);
+            }
+            let py = if top { ry } else { h - 1 - ry };
+            for px in 0..r {
+                let cov = round_coverage(px, py, r);
+                if cov == 0 {
+                    continue;
+                }
+                let alpha = (cov * 255 + 8) / 16;
+                let lx = x + px;
+                if lx >= 0 && lx < c.width as i32 {
+                    if cov >= 16 {
+                        let col = c.encode(rgb);
+                        c.put_pixel(lx as usize, yy as usize, col);
+                    } else {
+                        c.blend_pixel_rgb(lx as usize, yy as usize, rgb, alpha);
+                    }
+                }
+                let rx = x + w - 1 - px;
+                if rx >= 0 && rx < c.width as i32 {
+                    if cov >= 16 {
+                        let col = c.encode(rgb);
+                        c.put_pixel(rx as usize, yy as usize, col);
+                    } else {
+                        c.blend_pixel_rgb(rx as usize, yy as usize, rgb, alpha);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Anti-aliased rounded rectangle with a vertical colour gradient.
+    pub fn round_rect_gradient(
+        &mut self,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        r: i32,
+        top: u32,
+        bottom: u32,
+    ) {
+        if w <= 0 || h <= 0 {
+            return;
+        }
+        let r = r.max(0).min(w / 2).min(h / 2);
+        if r <= 1 {
+            self.round_rect(x, y, w, h, r, top);
+            return;
+        }
+        let Some(c) = self.console() else { return; };
+        let cw = w - 2 * r;
+        let den = (h - 1).max(1);
+        for ry in 0..h {
+            let yy = y + ry;
+            if yy < 0 || yy >= c.height as i32 {
+                continue;
+            }
+            let rgb = lerp_rgb(top, bottom, ry, den);
+            let top_row = ry < r;
+            let bottom_row = ry >= h - r;
+            if !top_row && !bottom_row {
+                fill_clipped(c, x, yy, w, 1, rgb);
+                continue;
+            }
+            if cw > 0 {
+                fill_clipped(c, x + r, yy, cw, 1, rgb);
+            }
+            let py = if top_row { ry } else { h - 1 - ry };
+            for px in 0..r {
+                let cov = round_coverage(px, py, r);
+                if cov == 0 {
+                    continue;
+                }
+                let alpha = (cov * 255 + 8) / 16;
+                let lx = x + px;
+                if lx >= 0 && lx < c.width as i32 {
+                    if cov >= 16 {
+                        let col = c.encode(rgb);
+                        c.put_pixel(lx as usize, yy as usize, col);
+                    } else {
+                        c.blend_pixel_rgb(lx as usize, yy as usize, rgb, alpha);
+                    }
+                }
+                let rx = x + w - 1 - px;
+                if rx >= 0 && rx < c.width as i32 {
+                    if cov >= 16 {
+                        let col = c.encode(rgb);
+                        c.put_pixel(rx as usize, yy as usize, col);
+                    } else {
+                        c.blend_pixel_rgb(rx as usize, yy as usize, rgb, alpha);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Rounded outline of thickness `t` (interior left untouched).
+    pub fn round_outline(&mut self, x: i32, y: i32, w: i32, h: i32, r: i32, t: i32, rgb: u32) {
+        if w <= 0 || h <= 0 || t <= 0 {
+            return;
+        }
+        let r = r.max(0).min(w / 2).min(h / 2);
+        let t = t.min(w / 2).min(h / 2).max(1);
+        let Some(c) = self.console() else { return; };
+        let iw = w - 2 * t;
+        let ih = h - 2 * t;
+        let ir = (r - t).max(0);
+        for ry in 0..h {
+            let yy = y + ry;
+            if yy < 0 || yy >= c.height as i32 {
+                continue;
+            }
+            let (ox0, ox1) = round_span(w, h, r, ry);
+            if ry >= t && ry < h - t && iw > 0 && ih > 0 {
+                let (ix0, ix1) = round_span(iw, ih, ir, ry - t);
+                let ix0 = ix0 + t;
+                let ix1 = ix1 + t;
+                if ix0 > ox0 {
+                    fill_clipped(c, x + ox0, yy, ix0 - ox0, 1, rgb);
+                }
+                if ox1 > ix1 {
+                    fill_clipped(c, x + ix1, yy, ox1 - ix1, 1, rgb);
+                }
+            } else {
+                fill_clipped(c, x + ox0, yy, ox1 - ox0, 1, rgb);
+            }
         }
     }
 
