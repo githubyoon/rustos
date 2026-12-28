@@ -25,13 +25,14 @@ UEFI (OVMF/실제 펌웨어) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/
    │    ├─ VMware SVGA II 있음: BAR0 레지스터 + BAR2 FIFO 설정 후 ExitBootServices()
    │    └─ 없음(실제 하드웨어): GOP 32bpp 모드 선택, 워치독 해제,
    │         Boot Services 유지 + 메모리 맵 스냅샷
+   ├─ 자체 프레임버퍼 콘솔 + GUI 데스크톱 초기화 + 부팅 배너
+   ├─ 로컬 APIC 비활성화, 8259 PIC 리맵 (0x20..0x2F)
    ├─ GDT/TSS + IDT (예외 핸들러, IST 더블폴트 스택)
-   ├─ 8259 PIC 리맵 (0x20..0x2F), 로컬 APIC 비활성화
    ├─ PIT 100 Hz (IRQ0) + PS/2 키보드 (IRQ1) + PS/2 마우스 / vmmouse (IRQ12)
-   ├─ 자체 프레임버퍼 GUI 데스크톱 (상단 상태바 + 드래그 가능한 창 + 하단 독)
-   ├─ RTC(CMOS) 시계, CPUID 프로브, ATA PIO 드라이버
    ├─ RSFS(RustOS 파일 시스템) 마운트 — GPT 파티션 자동 탐색, 첫 부팅 시 자동 포맷
-   └─ 시리얼(COM1) + PS/2 키보드 셸
+   ├─ /etc/passwd가 없으면 첫 부팅 계정 설정 마법사 실행 (root 비밀번호 + 첫 사용자)
+   ├─ 첫 사용자(UID 1000, /home/<이름>) 활성화, 계정이 없으면 root 사용
+   └─ GUI 이벤트 루프 + PS/2 키보드 / 시리얼(COM1) 셸
 ```
 
 ## Features
@@ -90,10 +91,19 @@ UEFI (OVMF/실제 펌웨어) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/
     GPT 엔트리를 스캔해 파티션을 찾습니다. FAT32 ESP와는 완전히 별개입니다.
   - 온디스크 구조: 슈퍼블록(`RSFS` 매직/버전/레이아웃) + 블록 체인 테이블(FAT 역할) +
     공유 디렉터리 엔트리 테이블(64바이트 엔트리 512개) + 데이터 블록. 각 엔트리는
-    이름/크기/수정 시각/첫 블록/체인과 함께 폴더 여부(`flags` bit 1) 및 부모 폴더 ID
-    (`parent`, 루트는 0)를 저장해 계층 폴더를 표현합니다. 기존 v1 파티션의 플랫 엔트리는
-    `parent=0`, 일반 파일로 자연스럽게 호환되며 버전은 1을 유지합니다. 빈 파일과 여러
-    블록에 걸친 큰 파일, 중첩 폴더를 지원합니다.
+    이름/크기/수정 시각/첫 데이터 블록(블록 체인은 FAT 테이블에 저장)과 함께 플래그
+    (`flags` 40번 바이트: bit 0 사용 중, bit 1 폴더), 부모 폴더 ID(`parent` 52번 바이트,
+    루트는 0), 권한(`mode` 49번 바이트), 소유자/그룹 ID(`uid` 56번 바이트, `gid` 60번
+    바이트)를 원래 형식에서 예약되어 있던 바이트에 저장합니다. 기존 v1 파티션의 플랫
+    엔트리는 기본 권한(폴더 `0755`, 파일 `0644`)의 `parent=0` 일반 파일로 자연스럽게
+    호환되며 버전은 1을 유지합니다. 빈 파일과 여러 블록에 걸친 큰 파일, 중첩 폴더를
+    지원합니다.
+  - 각 엔트리는 Unix 스타일 권한 비트와 소유자/그룹 ID를 저장합니다(`chmod`, `chown`,
+    `chgrp`). 새 파일은 `0644`, 새 폴더는 `0755`가 기본이며 생성한 사용자가 소유합니다.
+    루트 디렉터리는 `0755`, `root:root`(0:0)입니다. 읽기/쓰기와 디렉터리 탐색/목록/생성
+    검사는 소유자/그룹/기타 비트를 따르며 root는 이를 우회합니다. 소유자 또는 root만
+    `chmod`할 수 있고 소유권 변경은 root만 가능합니다. `ls -l`과 `stat`은 저장된 권한과
+    ID를 표시합니다. `format`/`mkfs`는 root만 실행할 수 있습니다.
   - ATA PIO LBA28 멀티섹터 읽기/쓰기(`REP INSW/OUTSW`, 최대 16섹터 배치, IRQ 비활성
     폴링)로 동작하며, 드라이브 캐시 플러시는 파일 단위로 한 번만 수행합니다.
   - 디렉터리 엔트리 테이블(32 KiB)과 FAT를 메모리에 캐시해 `ls`/`stat`/`cat` 조회 시
@@ -110,9 +120,9 @@ UEFI (OVMF/실제 펌웨어) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/
     GUI `Files` 앱에서 폴더 탐색·새 폴더·이름 변경·복사/이동·삭제를 하거나,
     Paint 앱의 `Save BMP...` 대화상자로 폴더를 고르거나 새 폴더를 만든 뒤 원하는
     파일 이름으로 그림을 저장할 수 있습니다. `cp`/`mv`의 대상이 기존 폴더면 그 안으로
-    원래 이름을 유지해 복사/이동하며, 빈 폴더만 `rmdir`할 수 있습니다(현재 폴더와 그
-    조상/자손 폴더는 삭제·이동 불가). `save`로 이미 존재하는 파일을 덮어쓰려 하면
-    `Overwrite? [y/N]` 확인을 먼저 묻습니다.
+    원래 이름을 유지해 복사/이동하며, 빈 폴더만 `rmdir`할 수 있습니다(루트·현재 폴더·그
+    조상 폴더는 보호되며, `mv`는 폴더를 자기 자신이나 자손 폴더 안으로 옮기지 않습니다).
+    `save`로 이미 존재하는 파일을 덮어쓰려 하면 `Overwrite? [y/N]` 확인을 먼저 묻습니다.
 - **해상도 변경**: 셸의 `res WxH`(별칭 `resolution`)로 실행 중에 전환합니다.
   창/독/터미널 레이아웃과 Paint 캔버스·앱 상태를 유지한 채 다시 그립니다.
   - `res`(인자 없음): 현재 해상도, 백엔드, 사용 가능한 모드 목록을 표시합니다.
@@ -143,10 +153,14 @@ UEFI (OVMF/실제 펌웨어) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/
     세그먼트 선택자를 복원하고, 복귀 후 커널 GDT/IDT/세그먼트를 되돌립니다.
     펌웨어 `SetMode`가 PIC/PIT/APIC를 건드릴 수 있어 호출 후 타이머/IRQ를 재무장합니다.
   - 작은 해상도(640x480, 800x600 등)에서는 독 버튼과 글자를 1x 스케일로 줄이고,
-    1280x800보다 큰 해상도에서는 `min(w / 1280, h / 800)` 비율로 창, 상단바, 독,
-    비트맵 폰트, 마우스 커서, 고정 1080x500 앱 캔버스도 함께 확대(마우스 좌표 역변환
-    및 독 너비에 맞춘 정수 폰트/커서 배율 적용)하여 640x480부터 4K/5K까지 같은
-    비율로 Files/Paint/Clock/Monitor/Snake를 조작할 수 있습니다.
+    1280x800보다 큰 해상도에서는 최소 100%를 보장하는 `min(w / 1280, h / 800)` 비율로
+    창, 상단바, 독, 비트맵 폰트, 마우스 커서, 고정 1080x500 앱 캔버스도 함께 확대(마우스
+    좌표 역변환 및 독 너비에 맞춘 정수 폰트/커서 배율 적용)하여 640x480부터 4K/5K까지
+    같은 비율로 Files/Paint/Clock/Monitor/Snake를 조작할 수 있습니다.
+  - **UI 배율 명령**: `scale`은 현재 적용 배율(자동/수동), 해상도, 폰트/커서 배율을
+    표시합니다. `scale 150`, `scale 1.5`, `scale 200%`는 50–400%(0.5–4.0) 범위에서 수동
+    배율을 설정하고, `scale auto`(`scale reset`)는 자동 배율로 되돌립니다. 설정은
+    사용자별 `/config/<user>/scale`에 저장되며 부팅 시와 `su` 후에 다시 적용됩니다.
   - 실제 하드웨어 없이 GOP 경로를 검증하려면 `./build.sh --features force-gop`로
     빌드해 QEMU에서도 VBE를 건너뛰고 UEFI GOP 런타임 전환 경로를 사용합니다.
 - **시계 설정**: `date set YYYY-MM-DD HH:MM:SS` 또는 `settime`으로 CMOS RTC를
@@ -257,9 +271,9 @@ GUI에서도 키보드(PS/2)와 시리얼 입력은 모두 같은 셸로 들어�
 
 | 명령 | 설명 |
 |---|---|
-| `help` | 명령 목록 |
+| `help [TOPIC]` | 묶음별 명령 도움말 (`all`, `shell`, `files`, `text`, `system`, `users` 또는 `COMMAND`; 추가 토픽 `pipes`, `redirect`, `terminal`) |
 | `clear` | 화면 지우기 |
-| `echo TXT` | TXT 출력 |
+| `echo TXT` | TXT 출력 (`-n`, `-e`, `-E` 지원) |
 | `info` | 시스템/CPU/프레임버퍼/마우스/인터럽트 정보 |
 | `mem` | UEFI 메모리 맵 요약 |
 | `memmap` | UEFI 메모리 맵 상세 (base/pages/size/type) |
@@ -272,27 +286,33 @@ GUI에서도 키보드(PS/2)와 시리얼 입력은 모두 같은 셸로 들어�
 | `res` | 현재 해상도와 지원 모드 표시 |
 | `res WxH` | 실행 중 해상도 변경 (프리셋 34종 또는 640x480..8192x8192 사용자 지정) |
 | `resolution WxH` | `res`의 별칭 |
-| `ls [PATH]` | RSFS 폴더 목록 (기본: 현재 폴더, 폴더는 `<DIR>`/`/` 표시) |
+| `scale [PCT\|auto\|reset]` | UI 배율 표시/재정의 (`auto`/`reset`, `50..400`, `0.5..4.0`, `150%`; `/config/<user>/scale`에 저장) |
+| `ls [OPTION...] [PATH...]` | RSFS 폴더 목록 (기본: 현재 폴더; `-l`은 권한/소유자/그룹/크기/날짜, 그 외 `-a`, `-h`, `-R`, `-F` 등) |
 | `cd PATH` | 현재 폴더 변경 (`.`/`..`/절대·상대 경로) |
 | `pwd` | 현재 폴더 절대 경로 표시 |
-| `mkdir [-p] PATH` | 폴더 생성 (`-p`는 없는 상위 폴더도 함께 생성) |
-| `rmdir PATH` | 빈 폴더 삭제 (현재 폴더·조상·자손은 거부) |
-| `cat PATH` | RSFS 파일 내용 출력 |
+| `mkdir [-p] PATH...` | 폴더 생성 (`-p`는 없는 상위 폴더도 함께 생성; 여러 경로 허용) |
+| `rmdir PATH...` | 빈 폴더 삭제 (`-p`는 상위 폴더도 삭제; 루트·현재 폴더·조상 폴더는 거부) |
+| `cat [PATH...]` | RSFS 파일 내용 출력 (파일 인자가 없으면 파이프/리다이렉션 입력을 읽음) |
 | `save PATH TEXT...` | RSFS에 텍스트 파일 생성 (기존 파일이면 덮어쓰기 확인) |
 | `append PATH TEXT...` | RSFS 파일 끝에 텍스트 추가 |
-| `rm PATH` | RSFS 파일 삭제 (폴더는 `rmdir` 사용) |
-| `touch PATH` | 빈 파일 생성 (이미 있으면 유지) |
-| `cp SRC DST` | RSFS 파일 복사 (DST가 폴더면 그 안에 복사, 파일이면 덮어쓰기) |
-| `mv SRC DST` | RSFS 파일/폴더 이름 변경·이동 (DST가 폴더면 그 안으로 이동) |
-| `stat PATH` | RSFS 항목 종류/크기/블록 수/첫 블록/시각 |
-| `df` | RSFS 사용량/파일·폴더 수 |
+| `rm PATH...` | RSFS 파일 삭제 (`-r`은 루트·현재 폴더·조상 폴더를 보호하며 폴더를 재귀 삭제; `-f`는 없는 파일 무시) |
+| `touch PATH...` | 없으면 빈 파일 생성, 기존 파일은 시각 갱신 (`-c`는 생성 생략) |
+| `cp [OPTION...] SRC... DST` | RSFS 파일 복사 (`-r`/`-R`/`-a`는 폴더 복사, `-p`는 권한/소유자 보존, `-n`은 덮어쓰기 방지; DST가 폴더면 그 안에 복사, 파일이면 덮어쓰기) |
+| `mv [OPTION...] SRC... DST` | RSFS 파일/폴더 이름 변경·이동 (`-n`, `-v`; DST가 폴더면 그 안으로 이동; 폴더를 자기 자신/자손으로 이동 불가) |
+| `stat [OPTION...] PATH...` | RSFS 항목 메타데이터 표시 (종류/크기/블록 수/권한/소유자/그룹/수정 시각; `-c FORMAT` 사용자 지정 출력) |
+| `df` | RSFS 사용량 표시 (기본 1K 블록; `-h`, `-m`; `/`에 마운트) |
 | `fsck` | RSFS 무결성 검사 (체인/크기/누수/교차 링크/폴더 부모) |
-| `format` | RSFS 포맷 (모든 파일 삭제) |
-| `mkfs` | `format`의 별칭 |
+| `format` | RSFS 포맷 (root 전용; 모든 파일 삭제) |
+| `mkfs` | `format`의 별칭 (root 전용) |
 | `ticks` | 부팅 이후 타이머 틱 |
 | `uptime` | 부팅 이후 시간 |
-| `sleep N` | PIT 틱 기준 N초 대기 (0..60, `hlt`로 유휴) |
-| `history` | 명령 히스토리 목록 |
+| `sleep N...` | PIT 틱 기준 대기 (`s`/`m`/`h`/`d` 접미사와 소수 지원, 최대 60초, `hlt`로 유휴) |
+| `history` | 명령 히스토리 목록 (16개; ↑/↓로 소환) |
+| `sudo COMMAND...` | root 비밀번호로 인증한 뒤 명령 하나를 root 권한으로 실행 (UID별 15분 캐시; `sudo su root`는 root 세션 유지) |
+| `su [USER]` | 계정 전환 (다른 비-root 계정은 대상 비밀번호 필요; 비-root의 직접 `su root`는 거부; `/config` 재적용) |
+| `useradd [-m] [-u UID] [-g GID] NAME` | 잠긴 계정 추가 (root 전용; `-m`은 `/home/NAME` 생성) |
+| `passwd [USER]` | 자기 비밀번호 변경 (root는 임의 계정 변경 가능; 비-root는 기존 비밀번호 확인) |
+| `id [USER]` / `whoami` / `groups [USER]` | 계정 ID, 사용자 이름, 그룹 표시 |
 | `reboot` | 재부팅 (ACPI/8042 리셋, 트리플폴트 폴백) |
 | `shutdown` / `shutdown -now` | ACPI S5 전원 끄기 |
 | `halt` | CPU 정지 |
@@ -300,7 +320,7 @@ GUI에서도 키보드(PS/2)와 시리얼 입력은 모두 같은 셸로 들어�
 
 다음 GNU coreutils 호환 명령도 셸에서 사용할 수 있습니다. 기존 셸 명령과
 이름이 겹치는 `cat`, `cp`, `date`, `df`, `echo`, `ls`, `mkdir`, `mv`, `pwd`,
-`rm`, `rmdir`, `sleep`, `stat`, `touch`, `uptime`은 coreutils 구현으로 실행됩니다.
+`rm`, `rmdir`, `sleep`, `stat`, `time`, `touch`, `uptime`은 coreutils 구현으로 실행됩니다.
 
 ```text
 `[`, `arch`, `b2sum`, `base32`, `base64`, `basename`, `basenc`, `cat`,
@@ -321,13 +341,9 @@ GUI에서도 키보드(PS/2)와 시리얼 입력은 모두 같은 셸로 들어�
 
 GNU coreutils 호환 명령은 `src/coreutils/` 아래 `no_std` Rust 커널 내장 기능으로 제공됩니다. 명령과 옵션에 따라 호환 범위가 다르며, 프로세스 제어·심볼릭 링크·장치 노드·SELinux 컨텍스트처럼 현재 베어메탈 환경에서 제공하지 않는 기능은 지원되지 않습니다.
 
-비어 있는 RSFS로 처음 부팅하면 root 비밀번호와 첫 사용자 계정을 설정합니다. 계정과 salt가 적용된 비밀번호 해시는 권한 `0600`인 `/etc/passwd`에 저장됩니다. 부팅 후에는 처음 만든 일반 사용자로 시작합니다. `sudo 명령 [인자...]`은 root 비밀번호를 확인한 뒤 해당 명령 하나를 root 권한으로 실행하며, 인증 성공 후 같은 사용자에게 15분 동안 인증을 기억합니다. `sudo su root`는 root 세션으로 전환하고 `su root` 직접 실행은 거부됩니다. `sudo useradd [-m] [-u UID] [-g GID] 이름`으로 계정을 추가하며, 새 계정은 `sudo passwd 이름`으로 비밀번호를 설정할 때까지 잠깁니다. `passwd`는 현재 계정의 비밀번호를 변경합니다. 사용자별 설정은 `/config/<유저이름>`(디렉터리 권한 `0700`, 파일 권한 `0600`)에 저장되며 해상도(`res`), UI 배율(`scale`, `scale [auto|50..400|0.5..4.0]`), 셸 명령 기록(`history`), 터미널 내부 클립보드(`clipboard`)가 포함되고 부팅 및 `su` 계정 전환 시 자동으로 불러옵니다. RSFS는 파일 읽기/쓰기와 디렉터리 탐색에 소유자·그룹·기타 권한 비트를 적용하며 root는 이를 우회합니다. 이는 커널 내부의 계정 문맥이며 프로세스 격리가 아니므로 커널 코드나 디스크에 대한 보안 경계는 아닙니다.
+비어 있는 RSFS로 처음 부팅하거나 `/etc/passwd`가 없으면 첫 부팅 마법사가 root 비밀번호와 확인, 사용자 이름, 사용자 비밀번호와 확인을 입력받습니다(Tab/Enter로 필드 이동, 비밀번호는 가려지며 최소 4자). 사용자 이름은 ASCII 영숫자·`_`·`-`로 1–24자이며 영숫자로 시작해야 하고 `root`는 사용할 수 없습니다. 계정과 계정별 salt가 적용된 비밀번호 해시(SHA-256, 1024회 반복)는 `/etc/passwd`(권한 `0600`, 소유자 `root:root`)에 저장됩니다. 첫 사용자는 UID/GID 1000과 `/home/<이름>`(`0700`)으로 생성되며, 시스템은 그 사용자의 세션과 홈 폴더에서 시작합니다(UID 1000 계정이 없으면 root로 폴백). `sudo 명령 [인자...]`은 root 비밀번호로 인증한 뒤 명령 하나를 root 권한으로 실행하며, 인증 성공 후 해당 UID에 대해 15분 동안 기억합니다. `sudo su root`(또는 `sudo su`)는 지속적인 root 세션으로 전환하고, 비-root 사용자의 직접 `su root`는 거부됩니다. `su [USER]`는 계정을 전환하며, 다른 비-root 계정으로 갈 때는 대상 계정의 비밀번호가 필요하고 해당 사용자의 `/config` 설정을 다시 불러옵니다. root는 비밀번호 없이 전환할 수 있습니다. `sudo useradd [-m] [-u UID] [-g GID] 이름`은 계정을 추가합니다(root 전용; UID/GID는 1000부터 자동 배정되고 GID 기본값은 UID이며, `-m`은 `0700`의 `/home/NAME`을 생성). 새 계정은 `sudo passwd 이름`으로 비밀번호를 설정할 때까지 잠금(`!`) 상태입니다. `passwd [USER]`는 현재 계정의 비밀번호를 바꾸거나 root인 경우 임의 계정의 비밀번호를 바꿉니다. 비-root 사용자가 기존 비밀번호를 변경할 때는 현재 비밀번호를 먼저 입력해야 하며 비밀번호는 최소 4자입니다. `id [USER]`, `whoami`, `groups [USER]`, `who`, `users`, `logname`은 활성 계정을 표시하거나 로컬 계정을 조회합니다. 사용자별 설정은 `/config/<유저이름>`(`/config`는 `0755` `root:root`, 각 사용자 디렉터리는 해당 사용자 소유 `0700`, 파일은 `0600`)에 저장되며 해상도(`res`), UI 배율(`scale`, `scale [auto|50..400|0.5..4.0]`), 셸 명령 기록(`history`), 터미널 내부 클립보드(`clipboard`)가 포함되고 부팅 및 `su` 계정 전환 시 자동으로 불러옵니다. RSFS는 엔트리마다 Unix 스타일 권한 비트와 소유자/그룹 ID를 저장하며(새 파일 `0644`, 새 폴더 `0755`, 생성자 소유; 루트 디렉터리 `0755` `root:root`), 파일 작업에 소유자/그룹/기타 읽기/쓰기 비트와 디렉터리 탐색/목록/생성 검사를 적용하고 root는 이를 우회합니다. 소유자(또는 root)는 `chmod`로 권한을 바꾸고, `chown`/`chgrp`로 소유권을 바꾸는 것은 root만 가능하며 `format`/`mkfs`도 root만 실행할 수 있습니다. 이는 커널 내부의 계정 문맥이며 프로세스 격리가 아니므로 커널 코드나 디스크에 대한 보안 경계는 아닙니다.
 
-`grep` supports basic regular expressions (`.`, `*`, `^`, `$`) and common options
-such as `-i`, `-v`, `-n`, `-c`, `-l`, `-F`, `-x`, and `-w`. `tr` supports byte
-ranges, translation, deletion, and squeezing; `tee` can write pipe input to RSFS files.
-`join` combines two files on a key field, `split` writes chunks to RSFS, and `dd`
-supports `if=`, `of=`, `bs=`, `count=`, and `skip=`.
+`grep`은 기본 정규식(`.`, `*`, `^`, `$`)과 `-i`, `-v`, `-n`, `-c`, `-l`, `-F`, `-x`, `-w` 같은 일반 옵션을 지원합니다. `tr`은 바이트 범위, 변환, 삭제, 중복 압축을 지원하고 `tee`는 파이프 입력을 RSFS 파일에 쓸 수 있습니다. `join`은 키 필드로 두 파일을 결합하고 `split`은 조각을 RSFS에 쓰며 `dd`는 `if=`, `of=`, `bs=`, `count=`, `skip=`을 지원합니다.
 
 명령 출력은 파이프로 다음 명령에 전달할 수 있습니다. 예: `cat notes.txt | sort | uniq` 또는
 `echo hello world | wc`. 파일을 인자로 지정하지 않은 텍스트 명령은 파이프 입력을 읽습니다.
@@ -342,12 +358,12 @@ supports `if=`, `of=`, `bs=`, `count=`, and `skip=`.
 Cargo.toml            # deps: uefi, x86_64, spin, linked_list_allocator, font8x8
 rust-toolchain.toml   # nightly + x86_64-unknown-uefi
 .cargo/config.toml    # 기본 타깃 (x86_64-unknown-uefi)
-src/main.rs           # UEFI 진입점, 디스플레이 백엔드 선택, 메모리 맵, kprint/패닉
+src/main.rs           # UEFI 진입점, 부팅 순서, 디스플레이 백엔드 선택, 메모리 맵, 첫 부팅 마법사, kprint/패닉
 src/display.rs        # 해상도 프리셋/파서, VBE·SVGA·GOP 백엔드 선택과 런타임 전환 API
 src/svga.rs           # VMware SVGA II PCI 레지스터/FIFO 드라이버, SVGA_CMD_UPDATE 프레젠테이션
 src/gop.rs            # UEFI GOP 런타임 SetMode (Boot Services 유지, 펌웨어 테이블/세그먼트 스왑)
-src/fb.rs             # 프레임버퍼 텍스트 콘솔 (문자 그리드, RGBX/BGRX) + GUI 그리기/스케일 blit + 커서
-src/gui.rs            # 데스크톱 (상태바/공유 창/독), 앱 전환·클릭·드래그·호버 이벤트 루프
+src/fb.rs             # 프레임버퍼 텍스트 콘솔 (문자 그리드, RGBX/BGRX, 스크롤백/선택) + GUI 그리기/스케일 blit + 커서, 배율 재정의, 클립보드
+src/gui.rs            # 데스크톱 (상태바/공유 창/독), 첫 부팅 계정 설정 마법사, 앱 전환·클릭·드래그·호버·리사이즈 이벤트 루프
 src/apps.rs           # 내장 앱: Paint, Clock, System Monitor, Snake + 공용 그리기 헬퍼
 src/files_app.rs      # 내장 Files 앱: RSFS 폴더 탐색·이름 변경·복사/이동/삭제
 src/canvas.rs         # 오프스크린 캔버스 드로잉 프리미티브 (선/원/텍스트/블릿)
@@ -359,10 +375,12 @@ src/rtc.rs            # CMOS RTC 읽기/설정 (UIP 확인 + 연속 스냅샷 �
 src/vbe.rs            # Bochs VBE DISPI 임의 해상도 런타임 전환 (VRAM/정렬 검증, 실패 시 복원)
 src/cpu.rs            # CPUID 프로브 (벤더/브랜드/기능/하이퍼바이저)
 src/ata.rs            # ATA PIO IDENTIFY 프로브 + LBA28 멀티섹터 PIO(REP IN/OUTSW)/캐시 플러시
-src/rsfs.rs           # RSFS 파일 시스템 (GPT 탐색/포맷/마운트, FAT/디렉터리 캐시, 경로/폴더, 배치 I/O, 읽기/쓰기/삭제/df)
+src/rsfs.rs           # RSFS 파일 시스템 (GPT 탐색/포맷/마운트, FAT/디렉터리 캐시, 경로/폴더, 권한/소유자/그룹 메타데이터, 배치 I/O, 읽기/쓰기/삭제/df/fsck)
+src/config.rs         # 사용자별 /config/<user> 설정 (res/scale/history/clipboard, 0700/0600, su 후 재적용)
+src/users.rs          # 계정, 첫 부팅 설정, salt 적용 비밀번호 해시, 현재 UID/GID, useradd/passwd/su 헬퍼
 src/serial.rs         # COM1 16550 (인라인 asm in/out), 폴링 입력
-src/shell.rs          # 라인 편집기(Shell::feed) + 명령 실행 (히스토리/Tab, 파이프/리다이렉션, GUI 버튼 submit, RSFS 명령)
-src/coreutils/mod.rs  # GNU coreutils 호환 내장 명령 디스패치 (date/echo/printf/seq/expr/...)
+src/shell.rs          # 라인 편집기(Shell::feed) + 명령 실행 (히스토리/Tab, 파이프/리다이렉션, 묶음 도움말, GUI 버튼 submit, scale/RSFS/계정 명령)
+src/coreutils/mod.rs  # GNU coreutils 호환 내장 명령 디스패치 (date/echo/printf/seq/expr, id/groups/whoami, passwd/su/sudo/useradd, ...)
 src/coreutils/fs.rs   # 파일/디스크 명령 (ls/cp/mv/rm/mkdir/stat/df/du/touch/truncate/...)
 src/coreutils/text.rs # 텍스트 명령 (cat/head/tail/wc/sort/uniq/cut/paste/grep/tr/od/...)
 src/coreutils/hash.rs # 해시/인코딩 명령 (md5sum/sha1sum/sha256sum/cksum/base32/base64)

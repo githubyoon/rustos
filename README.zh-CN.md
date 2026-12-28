@@ -25,13 +25,14 @@ UEFI (OVMF / 真实固件) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/ma
    │    ├─ 存在 VMware SVGA II：配置 BAR0 寄存器 + BAR2 FIFO 后 ExitBootServices()
    │    └─ 其他情况 (真实硬件)：选择 GOP 32bpp 模式、禁用看门狗、
    │         保留 Boot Services + 快照内存映射
+   ├─ 自定义帧缓冲控制台 + GUI 桌面初始化 + 启动横幅
+   ├─ 禁用本地 APIC、重映射 8259 PIC (0x20..0x2F)
    ├─ GDT/TSS + IDT (异常处理程序、IST 双重故障栈)
-   ├─ 重映射 8259 PIC (0x20..0x2F)、禁用本地 APIC
    ├─ PIT 100 Hz (IRQ0) + PS/2 键盘 (IRQ1) + PS/2 鼠标 / vmmouse (IRQ12)
-   ├─ 自定义帧缓冲 GUI 桌面 (顶部状态栏 + 可拖动窗口 + 底部程序坞)
-   ├─ RTC (CMOS) 时钟、CPUID 探测、ATA PIO 驱动
    ├─ 挂载 RSFS (RustOS File System) — 自动发现 GPT 分区，首次启动时格式化
-   └─ 串口 (COM1) + PS/2 键盘 shell
+   ├─ 缺少 /etc/passwd 时运行首次启动账户设置向导 (root 密码 + 第一个用户)
+   ├─ 激活第一个用户 (UID 1000、/home/<名称>)，没有账户时使用 root
+   └─ GUI 事件循环 + PS/2 键盘 / 串口 (COM1) shell
 ```
 
 ## 功能
@@ -80,10 +81,17 @@ UEFI (OVMF / 真实固件) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/ma
   - 在磁盘镜像的 GPT 中创建 `RustOS RSFS` 分区 (32 MiB)；内核扫描 GPT 条目找到它。
     它与 FAT32 ESP 完全独立。
   - 磁盘布局：超级块 (`RSFS` 魔数/版本/布局) + 块链表格 (FAT 角色) + 共享目录项表
-    (512 个 64 字节条目) + 数据块。每个条目存储名称/大小/修改时间/首块/链，以及
-    文件夹标志 (`flags` 第 1 位) 和父文件夹 ID (`parent`，根为 0) 来表示层级文件夹。
-    现有 v1 分区的扁平条目自然保持兼容，作为 `parent=0` 的普通文件，版本仍为 1。
-    支持空文件、跨多个块的大文件以及嵌套文件夹。
+    (512 个 64 字节条目) + 数据块。每个条目存储名称/大小/修改时间/首数据块 (块链保存在
+    FAT 表中)，加上标志 (`flags` 位于第 40 字节：bit 0 已使用，bit 1 文件夹)、父文件夹 ID
+    (`parent` 位于第 52 字节，根为 0)、权限 (`mode` 位于第 49 字节) 以及所有者/组 ID
+    (`uid` 位于第 56 字节，`gid` 位于第 60 字节)，均存放在原格式预留的字节中。现有 v1
+    分区的扁平条目自然保持兼容，作为采用默认权限 (文件夹 `0755`、文件 `0644`) 的
+    `parent=0` 普通文件，版本仍为 1。支持空文件、跨多个块的大文件以及嵌套文件夹。
+  - 每个条目携带 Unix 风格权限位和所有者/组 ID (`chmod`、`chown`、`chgrp`)。新文件默认
+    `0644`，新文件夹默认 `0755`，归创建用户所有；根目录为 `0755`、`root:root` (0:0)。
+    读写以及文件夹搜索/列表/创建检查使用所有者/组/其他位，root 可绕过这些检查。只有
+    所有者或 root 可以 `chmod`，只有 root 可以更改所有权。`ls -l` 和 `stat` 显示存储的
+    权限和 ID。`format`/`mkfs` 需要 root。
   - 使用 ATA PIO LBA28 多扇区读写 (`REP INSW/OUTSW`，最多 16 扇区一批，关闭 IRQ
     轮询)，每次文件操作刷新一次驱动器缓存。
   - 在内存中缓存目录项表 (32 KiB) 和 FAT，因此 `ls`/`stat`/`cat` 查询不访问磁盘；
@@ -98,8 +106,9 @@ UEFI (OVMF / 真实固件) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/ma
     `rm`、`touch`、`cp`、`mv`、`stat`、`df`、`fsck` 和 `format` (`mkfs`) 管理文件/
     文件夹，也可使用 GUI `Files` 应用浏览、创建文件夹、重命名、复制/移动和删除，或使用
     Paint 的 `Save BMP...` 对话框选择/创建文件夹并按指定名称保存。如果 `cp`/`mv`
-    目标是现有文件夹，则保留原名称复制/移动进去；只有空文件夹才能 `rmdir` (当前文件夹
-    及其祖先/后代不能删除或移动)。用 `save` 覆盖现有文件时会先询问 `Overwrite? [y/N]`。
+    目标是现有文件夹，则保留原名称复制/移动进去；只有空文件夹才能 `rmdir` (根目录、
+    当前文件夹及其祖先受保护，`mv` 拒绝把文件夹移入自身或后代)。用 `save` 覆盖现有
+    文件时会先询问 `Overwrite? [y/N]`。
 - **分辨率切换**：在 shell 中通过 `res WxH` (别名 `resolution`) 运行时切换，同时保留
   应用状态，重新绘制窗口/程序坞/终端布局，并缩放 Paint 画布和应用视图。
   - `res` (无参数)：显示当前分辨率、后端和可用模式。
@@ -127,9 +136,13 @@ UEFI (OVMF / 真实固件) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/ma
     PIC/PIT/APIC，调用后会重新配置定时器/IRQ。
   - 在小分辨率 (640x480、800x600 等) 下，程序坞按钮和字形按 1x 缩小；在大于 1280x800
     的分辨率下，窗口、顶部栏、程序坞、位图字体、光标以及固定的 1080x500 应用画布会按
-    `min(w / 1280, h / 800)` 比例放大 (反向映射鼠标坐标，并按程序坞宽度限制整数
-    字体/光标倍率)，因此从 640x480 到 4K/5K 都能保持一致比例使用 Files/Paint/Clock/
-    Monitor/Snake。
+    最低 100% 的 `min(w / 1280, h / 800)` 比例放大 (反向映射鼠标坐标，并按程序坞宽度
+    限制整数字体/光标倍率)，因此从 640x480 到 4K/5K 都能保持一致比例使用 Files/Paint/
+    Clock/Monitor/Snake。
+  - **UI 缩放命令**：`scale` 显示当前生效的缩放 (自动或手动)、分辨率以及字体/光标倍率；
+    `scale 150`、`scale 1.5` 或 `scale 200%` 在 50–400% (0.5–4.0) 范围内设置手动缩放，
+    `scale auto` (`scale reset`) 恢复自动缩放。设置按用户保存在 `/config/<user>/scale`，
+    在启动时以及 `su` 后重新加载。
   - 若要在没有真实硬件的情况下验证 GOP 路径，使用 `./build.sh --features force-gop`
     构建；即使在 QEMU 中也会跳过 VBE 并使用 UEFI GOP 运行时模式切换。
 - **时钟设置**：使用 `date set YYYY-MM-DD HH:MM:SS` 或 `settime` 直接设置 CMOS RTC
@@ -231,9 +244,9 @@ X11/XWayland (`GDK_BACKEND=x11`) 上打开 GTK 窗口；vmmouse 以绝对坐标�
 
 | 命令 | 描述 |
 |---|---|
-| `help` | 列出命令 |
+| `help [TOPIC]` | 按组显示命令帮助 (`all`、`shell`、`files`、`text`、`system`、`users` 或 `COMMAND`；另支持 `pipes`、`redirect`、`terminal` 主题) |
 | `clear` | 清屏 |
-| `echo TXT` | 输出 TXT |
+| `echo TXT` | 输出 TXT (支持 `-n`、`-e`、`-E`) |
 | `info` | 系统/CPU/帧缓冲/鼠标/中断信息 |
 | `mem` | UEFI 内存映射摘要 |
 | `memmap` | 详细 UEFI 内存映射 (基址/页数/大小/类型) |
@@ -246,27 +259,33 @@ X11/XWayland (`GDK_BACKEND=x11`) 上打开 GTK 窗口；vmmouse 以绝对坐标�
 | `res` | 显示当前分辨率和支持的模式 |
 | `res WxH` | 运行时切换分辨率 (34 种预设或自定义 640x480..8192x8192) |
 | `resolution WxH` | `res` 的别名 |
-| `ls [PATH]` | 列出 RSFS 文件夹 (默认当前文件夹；文件夹显示为 `<DIR>`/`/`) |
+| `scale [PCT\|auto\|reset]` | 显示或覆盖 UI 缩放 (`auto`/`reset`、`50..400`、`0.5..4.0` 或 `150%`；保存在 `/config/<user>/scale`) |
+| `ls [OPTION...] [PATH...]` | 列出 RSFS 文件夹 (默认当前文件夹；`-l` 显示权限/所有者/组/大小/日期，另支持 `-a`、`-h`、`-R`、`-F` 等) |
 | `cd PATH` | 更改当前文件夹 (`.`/`..`/绝对/相对路径) |
 | `pwd` | 输出当前文件夹的绝对路径 |
-| `mkdir [-p] PATH` | 创建文件夹 (`-p` 同时创建缺失的父文件夹) |
-| `rmdir PATH` | 删除空文件夹 (拒绝当前文件夹、祖先、后代) |
-| `cat PATH` | 输出 RSFS 文件内容 |
+| `mkdir [-p] PATH...` | 创建文件夹 (`-p` 同时创建缺失的父文件夹；允许指定多个路径) |
+| `rmdir PATH...` | 删除空文件夹 (`-p` 同时删除父文件夹；拒绝根目录、当前文件夹和祖先) |
+| `cat [PATH...]` | 输出 RSFS 文件内容 (没有文件参数时读取管道/重定向输入) |
 | `save PATH TEXT...` | 在 RSFS 中创建文本文件 (覆盖前询问) |
 | `append PATH TEXT...` | 向 RSFS 文件追加文本 |
-| `rm PATH` | 删除 RSFS 文件 (文件夹请用 `rmdir`) |
-| `touch PATH` | 如果不存在则创建空文件 (保留现有文件) |
-| `cp SRC DST` | 复制 RSFS 文件 (DST 为文件夹则复制进去；为文件则覆盖) |
-| `mv SRC DST` | 重命名/移动 RSFS 文件或文件夹 (DST 为文件夹则移动进去) |
-| `stat PATH` | 显示 RSFS 条目的类型/大小/块数/首块/时间 |
-| `df` | RSFS 使用量/文件和文件夹数量 |
+| `rm PATH...` | 删除 RSFS 文件 (`-r` 递归删除文件夹并保护根目录/当前文件夹/祖先；`-f` 忽略不存在的文件) |
+| `touch PATH...` | 不存在时创建空文件；现有文件更新时间 (`-c` 跳过创建) |
+| `cp [OPTION...] SRC... DST` | 复制 RSFS 文件 (`-r`/`-R`/`-a` 复制文件夹，`-p` 保留权限/所有者，`-n` 禁止覆盖；DST 为文件夹则复制进去，为文件则覆盖) |
+| `mv [OPTION...] SRC... DST` | 重命名/移动 RSFS 文件或文件夹 (`-n`、`-v`；DST 为文件夹则移动进去；文件夹不能移入自身/后代) |
+| `stat [OPTION...] PATH...` | 显示 RSFS 条目元数据 (类型/大小/块数/权限/所有者/组/修改时间；`-c FORMAT` 自定义输出) |
+| `df` | 显示 RSFS 使用量 (默认 1K 块；`-h`、`-m`；挂载于 `/`) |
 | `fsck` | RSFS 完整性检查 (链/大小/泄漏/交叉链接/文件夹父级) |
-| `format` | 格式化 RSFS (删除所有文件) |
-| `mkfs` | `format` 的别名 |
+| `format` | 格式化 RSFS (仅 root；删除所有文件) |
+| `mkfs` | `format` 的别名 (仅 root) |
 | `ticks` | 启动以来的定时器滴答数 |
 | `uptime` | 启动以来的时间 |
-| `sleep N` | 基于 PIT 滴答等待 N 秒 (0..60，使用 `hlt` 空闲) |
-| `history` | 显示命令历史 |
+| `sleep N...` | 基于 PIT 滴答等待 (支持 `s`/`m`/`h`/`d` 后缀和小数，总计最多 60 秒，使用 `hlt` 空闲) |
+| `history` | 显示命令历史 (16 条；↑/↓ 调出) |
+| `sudo COMMAND...` | 验证 root 密码后以 root 权限执行一条命令 (按 UID 缓存 15 分钟；`sudo su root` 保持 root 会话) |
+| `su [USER]` | 切换账户 (切换到其他非 root 账户需要目标密码；非 root 直接执行 `su root` 会被拒绝；重新加载 `/config`) |
+| `useradd [-m] [-u UID] [-g GID] NAME` | 添加锁定账户 (仅 root；`-m` 创建 `/home/NAME`) |
+| `passwd [USER]` | 修改自己的密码 (root 可修改任意账户；非 root 需先验证当前密码) |
+| `id [USER]` / `whoami` / `groups [USER]` | 显示账户 ID、用户名或组 |
 | `reboot` | 重启 (ACPI/8042 复位，三重故障回退) |
 | `shutdown` / `shutdown -now` | 通过 ACPI S5 关机 |
 | `halt` | 停止 CPU |
@@ -274,7 +293,7 @@ X11/XWayland (`GDK_BACKEND=x11`) 上打开 GTK 窗口；vmmouse 以绝对坐标�
 
 Shell 还提供 GNU coreutils 兼容命令。与现有 shell 命令同名的 —
 `cat`、`cp`、`date`、`df`、`echo`、`ls`、`mkdir`、`mv`、`pwd`、`rm`、`rmdir`、
-`sleep`、`stat`、`touch`、`uptime` — 会通过 coreutils 实现执行。
+`sleep`、`stat`、`time`、`touch`、`uptime` — 会通过 coreutils 实现执行。
 
 ```text
 `[`, `arch`, `b2sum`, `base32`, `base64`, `basename`, `basenc`, `cat`,
@@ -295,7 +314,7 @@ Shell 还提供 GNU coreutils 兼容命令。与现有 shell 命令同名的 —
 
 GNU coreutils 兼容命令以内置 `no_std` Rust 内核代码的形式位于 `src/coreutils/`。不同命令和选项的兼容程度不同；当前裸机环境不具备的进程控制、符号链接、设备节点和 SELinux 上下文功能不可用。
 
-首次使用空白 RSFS 分区启动时会设置 root 密码并创建第一个用户。账户和加盐密码哈希保存在权限为 `0600` 的 `/etc/passwd`。系统以首个创建的普通用户启动。`sudo COMMAND` 验证 root 密码后以 root 权限运行一条命令；验证成功后为该用户缓存 15 分钟。`sudo su root` 可进入持久 root 会话，直接执行 `su root` 会被拒绝。使用 `sudo useradd [-m] [-u UID] [-g GID] NAME` 添加账户；新账户在使用 `sudo passwd NAME` 设置密码前处于锁定状态。各用户的设置保存在 `/config/<用户名>`（目录权限 `0700`，文件权限 `0600`），包括分辨率（`res`）、UI 缩放（`scale`，`scale [auto|50..400|0.5..4.0]`）、shell 命令历史（`history`）和终端内部剪贴板（`clipboard`），在启动和 `su` 切换账户时自动加载。RSFS 会对文件读写和目录搜索应用所有者/组/其他权限，root 可绕过检查。这是内核中的账户上下文，不提供进程隔离，也不能防范内核代码或直接读取磁盘的访问。
+首次使用空白 RSFS 分区启动时，或缺少 `/etc/passwd` 时，首次启动向导会要求输入 root 密码及确认、用户名以及用户密码及确认（Tab/Enter 在字段间移动；密码以掩码显示且至少 4 个字符）。用户名由 1–24 个 ASCII 字母、数字、`_` 或 `-` 组成，必须以字母或数字开头，且不能为 `root`。账户和按账户加盐的密码哈希（SHA-256，1024 次迭代）保存在 `/etc/passwd`（权限 `0600`，所有者 `root:root`）。第一个用户以 UID/GID 1000 和 `/home/<名称>`（`0700`）创建，系统在该用户的会话和主目录中启动（若不存在 UID 1000 账户则回退到 root）。`sudo COMMAND [ARGS...]` 使用 root 密码验证后以 root 权限运行一条命令；验证成功后对该 UID 缓存 15 分钟。`sudo su root`（或 `sudo su`）进入持久 root 会话，而非 root 用户直接执行 `su root` 会被拒绝。`su [USER]` 切换账户，切换到其他非 root 账户时需要目标账户密码，并重新加载该用户的 `/config` 设置；root 无需密码即可切换。使用 `sudo useradd [-m] [-u UID] [-g GID] NAME` 添加账户（仅 root；UID/GID 从 1000 起自动分配，GID 默认为 UID，`-m` 创建权限 `0700` 的 `/home/NAME`）；新账户在使用 `sudo passwd NAME` 设置密码前处于锁定（`!`）状态。`passwd [USER]` 修改当前账户密码，root 可修改任意账户密码；非 root 用户修改已有密码时必须先输入当前密码，且密码至少 4 个字符。`id [USER]`、`whoami`、`groups [USER]`、`who`、`users` 和 `logname` 显示当前账户或查询本地账户。各用户的设置保存在 `/config/<用户名>`（`/config` 为 `0755` `root:root`，每个用户目录为该用户所有的 `0700`，文件为 `0600`），包括分辨率（`res`）、UI 缩放（`scale`，`scale [auto|50..400|0.5..4.0]`）、shell 命令历史（`history`）和终端内部剪贴板（`clipboard`），在启动和 `su` 切换账户后加载。RSFS 在每个条目中保存 Unix 风格权限位和所有者/组 ID（新文件 `0644`、新文件夹 `0755`，归创建者所有；根目录 `0755` `root:root`），对文件操作应用所有者/组/其他读写位以及文件夹搜索/列表/创建检查，并允许 root 绕过这些检查。所有者（或 root）可通过 `chmod` 修改权限，只有 root 可通过 `chown`/`chgrp` 更改所有权；`format`/`mkfs` 也需要 root。这是内核中的账户上下文，不提供进程隔离，也不能防范内核代码或直接读取磁盘的访问。
 
 `grep` 支持基本正则表达式 (`.`, `*`, `^`, `$`) 和常见选项如 `-i`, `-v`, `-n`,
 `-c`, `-l`, `-F`, `-x`, `-w`。`tr` 支持字节范围、转换、删除和压缩；`tee` 将管道
@@ -313,12 +332,12 @@ GNU coreutils 兼容命令以内置 `no_std` Rust 内核代码的形式位于 `s
 Cargo.toml            # 依赖：uefi, x86_64, spin, linked_list_allocator, font8x8
 rust-toolchain.toml   # nightly + x86_64-unknown-uefi
 .cargo/config.toml    # 默认目标 (x86_64-unknown-uefi)
-src/main.rs           # UEFI 入口点、显示后端选择、内存映射、kprint/panic
+src/main.rs           # UEFI 入口点、启动顺序、显示后端选择、内存映射、首次启动向导、kprint/panic
 src/display.rs        # 分辨率预设/解析器、VBE/SVGA/GOP 后端选择和运行时切换 API
 src/svga.rs           # VMware SVGA II PCI 寄存器/FIFO 驱动、SVGA_CMD_UPDATE 呈现
 src/gop.rs            # UEFI GOP 运行时 SetMode (保留 Boot Services，切换固件表/段)
-src/fb.rs             # 帧缓冲文本控制台 (字符网格、RGBX/BGRX) + GUI 绘制/缩放位块传输 + 光标
-src/gui.rs            # 桌面 (状态栏/共享窗口/程序坞)、应用切换、点击/拖动/悬停事件循环
+src/fb.rs             # 帧缓冲文本控制台 (字符网格、RGBX/BGRX、回滚/选择) + GUI 绘制/缩放位块传输 + 光标、缩放覆盖、剪贴板
+src/gui.rs            # 桌面 (状态栏/共享窗口/程序坞)、首次启动账户设置向导、应用切换、点击/拖动/悬停/调整大小事件循环
 src/apps.rs           # 内置应用：Paint、Clock、System Monitor、Snake + 共享绘制辅助函数
 src/files_app.rs      # 内置 Files 应用：RSFS 文件夹浏览/重命名/复制/移动/删除
 src/canvas.rs         # 离屏画布绘制原语 (线/圆/文本/位块传输)
@@ -330,10 +349,12 @@ src/rtc.rs            # CMOS RTC 读取/设置 (UIP 检查 + 连续快照验证�
 src/vbe.rs            # Bochs VBE DISPI 任意分辨率运行时切换 (VRAM/对齐检查，失败时恢复)
 src/cpu.rs            # CPUID 探测 (厂商/品牌/特性/虚拟机监控器)
 src/ata.rs            # ATA PIO IDENTIFY 探测 + LBA28 多扇区 PIO (REP IN/OUTSW)/缓存刷新
-src/rsfs.rs           # RSFS 文件系统 (GPT 发现/格式化/挂载、FAT/目录缓存、路径/文件夹、批量 I/O、读/写/删除/df)
+src/rsfs.rs           # RSFS 文件系统 (GPT 发现/格式化/挂载、FAT/目录缓存、路径/文件夹、权限/所有者/组元数据、批量 I/O、读/写/删除/df/fsck)
+src/config.rs         # 按用户的 /config/<user> 设置 (res/scale/history/clipboard，0700/0600，su 后重新加载)
+src/users.rs          # 账户、首次启动设置、加盐密码哈希、当前 UID/GID、useradd/passwd/su 辅助函数
 src/serial.rs         # COM1 16550 (内联 asm in/out)、轮询输入
-src/shell.rs          # 行编辑器 (Shell::feed) + 命令执行 (历史/Tab、管道/重定向、GUI 按钮提交、RSFS 命令)
-src/coreutils/mod.rs  # GNU coreutils 兼容内建分发 (date/echo/printf/seq/expr/...)
+src/shell.rs          # 行编辑器 (Shell::feed) + 命令执行 (历史/Tab、管道/重定向、分组帮助、GUI 按钮提交、scale/RSFS/账户命令)
+src/coreutils/mod.rs  # GNU coreutils 兼容内建分发 (date/echo/printf/seq/expr、id/groups/whoami、passwd/su/sudo/useradd、...)
 src/coreutils/fs.rs   # 文件/磁盘命令 (ls/cp/mv/rm/mkdir/stat/df/du/touch/truncate/...)
 src/coreutils/text.rs # 文本命令 (cat/head/tail/wc/sort/uniq/cut/paste/grep/tr/od/...)
 src/coreutils/hash.rs # 哈希/编码命令 (md5sum/sha1sum/sha256sum/cksum/base32/base64)

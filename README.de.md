@@ -27,13 +27,14 @@ UEFI (OVMF / real firmware) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/m
    │    ├─ VMware SVGA II present: configure BAR0 registers + BAR2 FIFO, then ExitBootServices()
    │    └─ otherwise (real hardware): pick GOP 32bpp mode, disable watchdog,
    │         keep Boot Services alive + snapshot memory map
+   ├─ custom framebuffer console + GUI desktop init + boot banner
+   ├─ disable local APIC, remap 8259 PIC (0x20..0x2F)
    ├─ GDT/TSS + IDT (exception handlers, IST double-fault stack)
-   ├─ remap 8259 PIC (0x20..0x2F), disable local APIC
    ├─ PIT 100 Hz (IRQ0) + PS/2 keyboard (IRQ1) + PS/2 mouse / vmmouse (IRQ12)
-   ├─ custom framebuffer GUI desktop (top status bar + draggable windows + bottom dock)
-   ├─ RTC (CMOS) clock, CPUID probe, ATA PIO driver
    ├─ mount RSFS (RustOS File System) — auto-discovers GPT partition, formats on first boot
-   └─ serial (COM1) + PS/2 keyboard shell
+   ├─ first-boot account wizard when /etc/passwd is absent (root password + first user)
+   ├─ activate the first user (UID 1000, /home/<name>), or root if no user exists
+   └─ GUI event loop + PS/2 keyboard / serial (COM1) shell
 ```
 
 ## Funktionen
@@ -104,11 +105,21 @@ UEFI (OVMF / real firmware) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/m
     getrennt.
   - On-Disk-Layout: Superblock (`RSFS`-Magie/Version/Layout) + Blockkettentabelle
     (FAT-Rolle) + gemeinsame Verzeichniseintragstabelle (512 Einträge à 64 Byte) +
-    Datenblöcke. Jeder Eintrag speichert Name/Größe/mtime/erster Block/Kette sowie ein
-    Ordner-Flag (`flags` Bit 1) und die ID des Elternordners (`parent`, 0 für Wurzel), um
-    hierarchische Ordner darzustellen. Flache Einträge aus bestehenden v1-Partitionen bleiben
-    natürlich als reguläre Dateien mit `parent=0` kompatibel, und die Version bleibt 1. Leere
-    Dateien, große Dateien über mehrere Blöcke und verschachtelte Ordner werden unterstützt.
+    Datenblöcke. Jeder Eintrag speichert Name/Größe/mtime/erster Datenblock (die Blockkette
+    liegt in der FAT-Tabelle), Flags (`flags` bei Byte 40: Bit 0 belegt, Bit 1 Ordner), die
+    ID des Elternordners (`parent` bei Byte 52, 0 für Wurzel), den Modus (`mode` bei Byte 49)
+    und Eigentümer-/Gruppen-IDs (`uid` bei Byte 56, `gid` bei Byte 60) in Bytes, die im
+    ursprünglichen Format reserviert waren. Flache Einträge aus bestehenden v1-Partitionen
+    bleiben natürlich als reguläre Dateien mit `parent=0` und Standardmodi (`0755` Ordner,
+    `0644` Dateien) kompatibel, und die Version bleibt 1. Leere Dateien, große Dateien über
+    mehrere Blöcke und verschachtelte Ordner werden unterstützt.
+  - Jeder Eintrag trägt Unix-artige Berechtigungsbits und Eigentümer-/Gruppen-IDs (`chmod`,
+    `chown`, `chgrp`). Neue Dateien sind standardmäßig `0644`, neue Ordner `0755` und gehören
+    dem Ersteller; das Wurzelverzeichnis ist `0755` `root:root` (0:0). Lese-/Schreib- und
+    Verzeichnis-Such-/Listen-/Erstellprüfungen verwenden die Bits für Eigentümer/Gruppe/
+    Andere, und root umgeht sie. `chmod` dürfen nur Eigentümer oder root; Eigentümerwechsel
+    ist nur root möglich. `ls -l` und `stat` zeigen die gespeicherten Rechte und IDs.
+    `format`/`mkfs` erfordern root.
   - Nutzt ATA-PIO-LBA28-Multisektor-Lese-/Schreibzugriffe (`REP INSW/OUTSW`, Batches bis 16
     Sektoren, Polling mit deaktivierten IRQs) und leert den Laufwerkscache einmal pro
     Dateioperation.
@@ -130,9 +141,10 @@ UEFI (OVMF / real firmware) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/m
     Umbenennen, Kopieren/Verschieben und Löschen, oder den `Save BMP...`-Dialog von Paint,
     um einen Ordner zu wählen/erstellen und unter einem Namen zu speichern. Ist das Ziel von
     `cp`/`mv` ein bestehender Ordner, bleibt der ursprüngliche Name darin erhalten; nur leere
-    Ordner können per `rmdir` entfernt werden (der aktuelle Ordner und seine Vorfahren/
-    Nachfahren können weder gelöscht noch verschoben werden). Beim Überschreiben einer
-    bestehenden Datei mit `save` wird zuerst `Overwrite? [y/N]` gefragt.
+    Ordner können per `rmdir` entfernt werden (Wurzel, aktueller Ordner und seine Vorfahren
+    sind geschützt; `mv` verweigert das Verschieben eines Ordners in sich selbst oder einen
+    Nachfahren). Beim Überschreiben einer bestehenden Datei mit `save` wird zuerst
+    `Overwrite? [y/N]` gefragt.
 - **Auflösungswechsel**: zur Laufzeit mit Shell-`res WxH` (Alias `resolution`), wobei der
   App-Zustand erhalten bleibt, Fenster-/Dock-/Terminal-Layout neu gezeichnet und
   Paint-Canvas sowie App-Ansichten skaliert werden.
@@ -168,9 +180,15 @@ UEFI (OVMF / real firmware) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/m
   - Bei kleinen Auflösungen (640x480, 800x600 usw.) werden Dock-Schaltflächen und Glyphen auf
     1x verkleinert, und über 1280x800 werden Fenster, obere Leiste, Dock, Bitmap-Schrift,
     Mauszeiger und die feste 1080x500-App-Leinwand proportional nach `min(w / 1280, h / 800)`
-    vergrößert (mit inverser Mauskoordinatenabbildung und ganzzahliger Schrift-/Zeigerskalierung,
-    begrenzt auf die Dock-Breite), sodass Files/Paint/Clock/Monitor/Snake von 640x480 bis 4K/5K
-    nutzbar bleiben.
+    mit einer Untergrenze von 100 % vergrößert (mit inverser Mauskoordinatenabbildung und
+    ganzzahliger Schrift-/Zeigerskalierung, begrenzt auf die Dock-Breite), sodass Files/Paint/
+    Clock/Monitor/Snake von 640x480 bis 4K/5K nutzbar bleiben.
+  - **UI-Skalierungsbefehl**: `scale` zeigt die effektive Skalierung (automatisch oder
+    manuell), die Auflösung und die Schrift-/Zeigerfaktoren; `scale 150`, `scale 1.5` oder
+    `scale 200%` setzt eine manuelle Skalierung im Bereich 50–400 % (0.5–4.0), und
+    `scale auto` (`scale reset`) stellt die automatische Skalierung wieder her. Die Einstellung
+    wird pro Benutzer in `/config/<user>/scale` gespeichert und beim Start sowie nach `su`
+    neu geladen.
   - Um den GOP-Pfad ohne echte Hardware zu prüfen, mit `./build.sh --features force-gop`
     bauen; selbst in QEMU wird dabei VBE übersprungen und der UEFI-GOP-Laufzeitmoduswechsel
     verwendet.
@@ -290,9 +308,9 @@ serielle Eingabe in dieselbe Shell.
 
 | Befehl | Beschreibung |
 |---|---|
-| `help` | Befehle auflisten |
+| `help [TOPIC]` | Gruppierte Hilfe (`all`, `shell`, `files`, `text`, `system`, `users` oder `COMMAND`; zusätzlich `pipes`, `redirect`, `terminal`) |
 | `clear` | Bildschirm leeren |
-| `echo TXT` | TXT ausgeben |
+| `echo TXT` | TXT ausgeben (`-n`, `-e`, `-E` unterstützt) |
 | `info` | System-/CPU-/Framebuffer-/Maus-/Interrupt-Info |
 | `mem` | UEFI-Speicherkarten-Übersicht |
 | `memmap` | Detaillierte UEFI-Speicherkarte (Basis/Seiten/Größe/Typ) |
@@ -305,27 +323,33 @@ serielle Eingabe in dieselbe Shell.
 | `res` | Aktuelle Auflösung und unterstützte Modi anzeigen |
 | `res WxH` | Auflösung zur Laufzeit umschalten (34 Voreinstellungen oder benutzerdefiniert 640x480..8192x8192) |
 | `resolution WxH` | Alias für `res` |
-| `ls [PATH]` | RSFS-Ordner auflisten (Standard: aktueller Ordner; Ordner als `<DIR>`/`/`) |
+| `scale [PCT\|auto\|reset]` | UI-Skalierung anzeigen/überschreiben (`auto`/`reset`, `50..400`, `0.5..4.0` oder `150%`; in `/config/<user>/scale` gespeichert) |
+| `ls [OPTION...] [PATH...]` | RSFS-Ordner auflisten (Standard: aktueller Ordner; `-l` zeigt Rechte/Eigentümer/Gruppe/Größe/Datum, dazu `-a`, `-h`, `-R`, `-F`, ...) |
 | `cd PATH` | Aktuellen Ordner wechseln (`.`/`..`/absolute/relative Pfade) |
 | `pwd` | Absoluten Pfad des aktuellen Ordners ausgeben |
-| `mkdir [-p] PATH` | Ordner erstellen (`-p` erstellt auch fehlende Eltern) |
-| `rmdir PATH` | Leeren Ordner löschen (aktueller Ordner, Vorfahren, Nachfahren abgelehnt) |
-| `cat PATH` | RSFS-Datei ausgeben |
+| `mkdir [-p] PATH...` | Ordner erstellen (`-p` erstellt auch fehlende Eltern; mehrere Pfade erlaubt) |
+| `rmdir PATH...` | Leere Ordner löschen (`-p` löscht auch Eltern; Wurzel, aktueller Ordner und Vorfahren abgelehnt) |
+| `cat [PATH...]` | RSFS-Dateien ausgeben (ohne Dateioperand wird Pipeline-/Umleitungseingabe gelesen) |
 | `save PATH TEXT...` | Textdatei in RSFS erstellen (fragt vor Überschreiben) |
 | `append PATH TEXT...` | Text an RSFS-Datei anhängen |
-| `rm PATH` | RSFS-Datei löschen (für Ordner `rmdir` verwenden) |
-| `touch PATH` | Leere Datei erstellen, falls fehlend (bestehende bleibt erhalten) |
-| `cp SRC DST` | RSFS-Datei kopieren (DST Ordner = hineinkopieren; Datei = überschreiben) |
-| `mv SRC DST` | RSFS-Datei oder -Ordner umbenennen/verschieben (DST Ordner = hineinverschieben) |
-| `stat PATH` | RSFS-Eintrag: Typ/Größe/Blöcke/erster Block/Zeit anzeigen |
-| `df` | RSFS-Nutzung/Datei- und Ordneranzahl |
+| `rm PATH...` | RSFS-Dateien löschen (`-r` löscht Ordner rekursiv und schützt Wurzel/aktuellen Ordner/Vorfahren; `-f` ignoriert fehlende Dateien) |
+| `touch PATH...` | Leere Dateien erstellen, falls fehlend; bestehende erhalten neuen Zeitstempel (`-c` überspringt Erstellen) |
+| `cp [OPTION...] SRC... DST` | RSFS-Dateien kopieren (`-r`/`-R`/`-a` kopieren Ordner, `-p` erhält Modus/Eigentümer, `-n` überschreibt nicht; DST Ordner = hineinkopieren; Datei = überschreiben) |
+| `mv [OPTION...] SRC... DST` | RSFS-Dateien oder -Ordner umbenennen/verschieben (`-n`, `-v`; DST Ordner = hineinverschieben; Ordner nicht in sich selbst/Nachfahren) |
+| `stat [OPTION...] PATH...` | RSFS-Eintragsmetadaten anzeigen (Typ/Größe/Blöcke/Modus/Eigentümer/Gruppe/mtime; `-c FORMAT` für eigene Ausgabe) |
+| `df` | RSFS-Nutzung anzeigen (standardmäßig 1K-Blöcke; `-h`, `-m`; auf `/` gemountet) |
 | `fsck` | RSFS-Integritätsprüfung (Ketten/Größen/Leaks/Kreuzverweise/Ordnereltern) |
-| `format` | RSFS formatieren (löscht alle Dateien) |
-| `mkfs` | Alias für `format` |
+| `format` | RSFS formatieren (nur root; löscht alle Dateien) |
+| `mkfs` | Alias für `format` (nur root) |
 | `ticks` | Timer-Ticks seit dem Boot |
 | `uptime` | Zeit seit dem Boot |
-| `sleep N` | N Sekunden anhand der PIT-Ticks warten (0..60, mit `hlt` im Leerlauf) |
-| `history` | Befehlshistorie anzeigen |
+| `sleep N...` | Anhand der PIT-Ticks warten (`s`/`m`/`h`/`d`-Suffixe und Dezimalzahlen, insgesamt max. 60 s, mit `hlt` im Leerlauf) |
+| `history` | Befehlshistorie anzeigen (16 Einträge; ↑/↓ ruft sie auf) |
+| `sudo COMMAND...` | Mit root-Passwort authentifizieren und einen Befehl als root ausführen (15-Minuten-Cache pro UID; `sudo su root` behält eine root-Sitzung) |
+| `su [USER]` | Konto wechseln (anderes Nicht-root-Konto erfordert dessen Passwort; direktes `su root` für Nicht-root abgelehnt; lädt `/config` neu) |
+| `useradd [-m] [-u UID] [-g GID] NAME` | Gesperrtes Konto anlegen (nur root; `-m` erstellt `/home/NAME`) |
+| `passwd [USER]` | Eigenes Passwort ändern (root kann jedes Konto ändern; Nicht-root muss das aktuelle eingeben) |
+| `id [USER]` / `whoami` / `groups [USER]` | Konto-IDs, Benutzername oder Gruppe anzeigen |
 | `reboot` | Neustart (ACPI/8042-Reset, Triple-Fault-Fallback) |
 | `shutdown` / `shutdown -now` | Ausschalten über ACPI S5 |
 | `halt` | CPU anhalten |
@@ -333,7 +357,7 @@ serielle Eingabe in dieselbe Shell.
 
 Die Shell bietet außerdem GNU-coreutils-kompatible Befehle. Bestehende Shell-Befehle mit
 gleichem Namen — `cat`, `cp`, `date`, `df`, `echo`, `ls`, `mkdir`, `mv`, `pwd`, `rm`,
-`rmdir`, `sleep`, `stat`, `touch`, `uptime` — laufen über die coreutils-Implementierungen.
+`rmdir`, `sleep`, `stat`, `time`, `touch`, `uptime` — laufen über die coreutils-Implementierungen.
 
 ```text
 `[`, `arch`, `b2sum`, `base32`, `base64`, `basename`, `basenc`, `cat`,
@@ -354,7 +378,7 @@ gleichem Namen — `cat`, `cp`, `date`, `df`, `echo`, `ls`, `mkdir`, `mv`, `pwd`
 
 GNU-coreutils-kompatible Befehle sind als integrierter `no_std`-Rust-Kernelcode unter `src/coreutils/` enthalten. Der Kompatibilitätsumfang unterscheidet sich je nach Befehl und Option. Funktionen, die die Bare-Metal-Umgebung nicht bereitstellt, etwa Prozesssteuerung, symbolische Links, Gerätedateien und SELinux-Kontexte, sind nicht verfügbar.
 
-Beim ersten Start mit einem leeren RSFS-Datenträger fragt der Einrichtungsdialog nach dem root-Passwort und erstellt das erste Konto. Konten und gesalzene Passwort-Hashes liegen in `/etc/passwd` (Modus `0600`). Das System startet mit dem ersten Benutzerkonto. `sudo BEFEHL` prüft das root-Passwort und führt einen Befehl mit root-Rechten aus; eine erfolgreiche Anmeldung wird für dieses Konto 15 Minuten gespeichert. `sudo su root` öffnet eine dauerhafte root-Sitzung, direktes `su root` wird verweigert. `sudo useradd [-m] [-u UID] [-g GID] NAME` legt gesperrte Konten an; root setzt deren Passwort mit `sudo passwd NAME`. Benutzereinstellungen liegen unter `/config/<benutzername>` (Verzeichnis `0700`, Dateien `0600`), darunter Auflösung (`res`), UI-Skalierung (`scale`, `scale [auto|50..400|0.5..4.0]`), Shell-Verlauf (`history`) und interne Terminal-Zwischenablage (`clipboard`); sie werden beim Start und bei `su` automatisch geladen. RSFS setzt Lese-/Schreibrechte für Eigentümer, Gruppe und andere sowie Verzeichnis-Suchrechte durch; root umgeht diese Prüfungen. Das ist ein Konto-Kontext im Kernel ohne Prozessisolation und keine Sicherheitsgrenze gegenüber Kernel-Code oder physischem Datenträgerzugriff.
+Beim ersten Start mit einem leeren RSFS-Datenträger oder wenn `/etc/passwd` fehlt, fragt der Einrichtungsdialog nach root-Passwort und Bestätigung, einem Benutzernamen sowie Benutzerpasswort und Bestätigung (Tab/Enter wechselt zwischen Feldern; Passwörter werden verdeckt und müssen mindestens 4 Zeichen lang sein). Der Benutzername besteht aus 1–24 ASCII-Zeichen (Buchstaben, Ziffern, `_` oder `-`), muss mit Buchstabe oder Ziffer beginnen und darf nicht `root` sein. Konten und kontobezogene gesalzene Passwort-Hashes (SHA-256 mit 1024 Iterationen) liegen in `/etc/passwd` (Modus `0600`, Eigentümer `root:root`). Der erste Benutzer wird mit UID/GID 1000 und `/home/<name>` (`0700`) angelegt, und das System startet in dessen Sitzung und Home-Ordner (oder als root, falls kein UID-1000-Konto existiert). `sudo BEFEHL [ARGS...]` authentifiziert mit dem root-Passwort und führt einen Befehl als root aus; eine erfolgreiche Anmeldung wird für diese UID 15 Minuten gespeichert. `sudo su root` (oder `sudo su`) öffnet eine dauerhafte root-Sitzung, während direktes `su root` für Nicht-root-Benutzer verweigert wird. `su [USER]` wechselt das Konto, verlangt beim Wechsel zu einem anderen Nicht-root-Konto dessen Passwort und lädt die `/config`-Einstellungen dieses Benutzers neu; root kann ohne Passwort wechseln. Konten werden mit `sudo useradd [-m] [-u UID] [-g GID] NAME` angelegt (nur root; UID/GID werden ab 1000 automatisch vergeben, GID entspricht standardmäßig der UID, `-m` erstellt `/home/NAME` mit Modus `0700`); neue Konten sind gesperrt (`!`), bis mit `sudo passwd NAME` ein Passwort gesetzt wird. `passwd [USER]` ändert das eigene Passwort oder als root das jedes Kontos; ein Nicht-root-Benutzer muss beim Ändern eines bestehenden Passworts zuerst das aktuelle eingeben, und Passwörter müssen mindestens 4 Zeichen lang sein. `id [USER]`, `whoami`, `groups [USER]`, `who`, `users` und `logname` zeigen das aktive Konto oder schlagen ein lokales Konto nach. Benutzereinstellungen liegen unter `/config/<benutzername>` (`/config` ist `0755` `root:root`, jedes Benutzerverzeichnis gehört dem Benutzer mit `0700`, Dateien haben `0600`), darunter Auflösung (`res`), UI-Skalierung (`scale`, `scale [auto|50..400|0.5..4.0]`), Shell-Verlauf (`history`) und interne Terminal-Zwischenablage (`clipboard`); sie werden beim Start und nach `su` geladen. RSFS speichert pro Eintrag Unix-artige Berechtigungsbits und Eigentümer-/Gruppen-IDs (neue Dateien `0644`, neue Ordner `0755`, Eigentum des Erstellers; Wurzelverzeichnis `0755` `root:root`), setzt Lese-/Schreibbits für Eigentümer/Gruppe/Andere sowie Verzeichnis-Such-/Listen-/Erstellprüfungen bei Dateioperationen durch und lässt root diese Prüfungen umgehen. Eigentümer (oder root) können den Modus mit `chmod` ändern; nur root kann die Eigentümerschaft mit `chown`/`chgrp` ändern; `format`/`mkfs` erfordern ebenfalls root. Das ist ein Konto-Kontext im Kernel ohne Prozessisolation und keine Sicherheitsgrenze gegenüber Kernel-Code oder physischem Datenträgerzugriff.
 
 `grep` unterstützt grundlegende reguläre Ausdrücke (`.`, `*`, `^`, `$`) und gängige
 Optionen wie `-i`, `-v`, `-n`, `-c`, `-l`, `-F`, `-x` und `-w`. `tr` unterstützt
@@ -375,12 +399,12 @@ Zeichen behandelt.
 Cargo.toml            # deps: uefi, x86_64, spin, linked_list_allocator, font8x8
 rust-toolchain.toml   # nightly + x86_64-unknown-uefi
 .cargo/config.toml    # default target (x86_64-unknown-uefi)
-src/main.rs           # UEFI entry point, display backend selection, memory map, kprint/panic
+src/main.rs           # UEFI entry point, boot sequence, display backend selection, memory map, first-boot wizard, kprint/panic
 src/display.rs        # resolution presets/parser, VBE/SVGA/GOP backend selection and runtime switching API
 src/svga.rs           # VMware SVGA II PCI register/FIFO driver, SVGA_CMD_UPDATE presentation
 src/gop.rs            # UEFI GOP runtime SetMode (keeps Boot Services, swaps firmware tables/segments)
-src/fb.rs             # framebuffer text console (char grid, RGBX/BGRX) + GUI drawing/scaled blit + cursor
-src/gui.rs            # desktop (status bar/shared window/dock), app switching, click/drag/hover event loop
+src/fb.rs             # framebuffer text console (char grid, RGBX/BGRX, scrollback/selection) + GUI drawing/scaled blit + cursor, scale override, clipboard
+src/gui.rs            # desktop (status bar/shared window/dock), first-boot account wizard, app switching, click/drag/hover/resize event loop
 src/apps.rs           # built-in apps: Paint, Clock, System Monitor, Snake + shared drawing helpers
 src/files_app.rs      # built-in Files app: RSFS folder browsing/rename/copy/move/delete
 src/canvas.rs         # offscreen canvas drawing primitives (line/circle/text/blit)
@@ -392,10 +416,12 @@ src/rtc.rs            # CMOS RTC read/set (UIP check + consecutive snapshot vali
 src/vbe.rs            # Bochs VBE DISPI arbitrary resolution runtime switching (VRAM/alignment checks, restore on failure)
 src/cpu.rs            # CPUID probe (vendor/brand/features/hypervisor)
 src/ata.rs            # ATA PIO IDENTIFY probe + LBA28 multi-sector PIO (REP IN/OUTSW)/cache flush
-src/rsfs.rs           # RSFS filesystem (GPT discovery/format/mount, FAT/directory cache, paths/folders, batch I/O, read/write/delete/df)
+src/rsfs.rs           # RSFS filesystem (GPT discovery/format/mount, FAT/directory cache, paths/folders, permission/owner/group metadata, batch I/O, read/write/delete/df/fsck)
+src/config.rs         # per-user /config/<user> settings (res/scale/history/clipboard, 0700/0600, reload after su)
+src/users.rs          # accounts, first-boot setup, salted password hashes, current UID/GID, useradd/passwd/su helpers
 src/serial.rs         # COM1 16550 (inline asm in/out), polled input
-src/shell.rs          # line editor (Shell::feed) + command execution (history/Tab, pipes/redirection, GUI button submit, RSFS commands)
-src/coreutils/mod.rs  # GNU coreutils-compatible built-in dispatch (date/echo/printf/seq/expr/...)
+src/shell.rs          # line editor (Shell::feed) + command execution (history/Tab, pipes/redirection, grouped help, GUI button submit, scale/RSFS/account commands)
+src/coreutils/mod.rs  # GNU coreutils-compatible built-in dispatch (date/echo/printf/seq/expr, id/groups/whoami, passwd/su/sudo/useradd, ...)
 src/coreutils/fs.rs   # filesystem/disk commands (ls/cp/mv/rm/mkdir/stat/df/du/touch/truncate/...)
 src/coreutils/text.rs # text commands (cat/head/tail/wc/sort/uniq/cut/paste/grep/tr/od/...)
 src/coreutils/hash.rs # hash/encoding commands (md5sum/sha1sum/sha256sum/cksum/base32/base64)
