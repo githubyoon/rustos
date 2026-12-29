@@ -160,6 +160,12 @@ pub fn save_res(w: usize, h: usize) {
     let _ = write_bytes("res", text.as_bytes());
 }
 
+/// Clear the saved manual display resolution so future boots follow the
+/// monitor/driver auto-detected mode again.
+pub fn clear_res() {
+    let _ = write_bytes("res", b"auto\n");
+}
+
 /// Queue a display mode switch to the active user's saved resolution if it
 /// exists, is supported by the active backend, and differs from the current
 /// framebuffer size.

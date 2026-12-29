@@ -169,8 +169,16 @@ UEFI (OVMF / real firmware) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/m
   `resolution`) en conservant l'état des applications, en redessinant la disposition
   fenêtres/barre des tâches/terminal et en mettant à l'échelle le canevas Paint et les vues des
   applications.
-  - `res` (sans argument) : affiche la résolution courante, le backend et les modes
-    disponibles.
+  - **Résolution automatique au démarrage** : au démarrage, RustOS interroge la
+    résolution native/préférée du moniteur via UEFI EDID (`EdidActive` puis
+    `EdidDiscovered`), se rabat sur le mode GOP actif du micrologiciel si
+    l'EDID est absent ou incompatible, et n'utilise `1280x800` qu'en dernier
+    recours (largeur arrondie au multiple de 8 inférieur sous Bochs VBE). Les
+    réglages manuels enregistrés dans `/config/<user>/res` restent appliqués.
+  - `res` (sans argument) : affiche la résolution courante, le backend, l'état
+    auto/manuel, le mode préféré détecté et les modes disponibles.
+  - `res auto` (`res reset`) : efface le réglage manuel et revient au mode
+    préféré du moniteur/pilote.
   - **34 préréglages** : 640x480, 720x480, 720x576, 800x600, 832x624, 960x540, 960x640,
     1024x600, 1024x768, 1152x864, 1280x720, 1280x768, 1280x800, 1280x960, 1280x1024,
     1360x768, 1366x768, 1400x1050, 1440x900, 1600x900, 1600x1200, 1680x1050, 1920x1080,
@@ -355,7 +363,8 @@ shell.
 | `date set YYYY-MM-DD HH:MM:SS` | Règle l'heure du CMOS RTC (`HH:MM:SS` seul autorisé) |
 | `settime YYYY-MM-DD HH:MM:SS` | Règle l'horloge (identique à `date set`) |
 | `time` | Alias de `date` |
-| `res` | Affiche la résolution courante et les modes pris en charge |
+| `res` | Affiche la résolution courante, l'état auto/manuel, le mode préféré et les modes pris en charge |
+| `res auto` | Suit le mode préféré du moniteur/pilote (efface `/config/<user>/res` ; alias `res reset`) |
 | `res WxH` | Change la résolution à l'exécution (34 préréglages ou personnalisée 640x480..8192x8192) |
 | `resolution WxH` | Alias de `res` |
 | `scale [PCT\|auto\|reset]` | Affiche ou fixe l'échelle d'interface (`auto`/`reset`, `50..400`, `0.5..4.0` ou `150%` ; enregistré dans `/config/<user>/scale`) |

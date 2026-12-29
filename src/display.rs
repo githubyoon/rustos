@@ -18,7 +18,7 @@
 //! never races with rendering.
 
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicU32, AtomicU8, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, AtomicUsize, Ordering};
 
 use crate::{gop, svga, vbe};
 
@@ -89,8 +89,54 @@ static VBE_RGB: AtomicU8 = AtomicU8::new(0);
 static SVGA_BASE: AtomicUsize = AtomicUsize::new(0);
 static SVGA_RGB: AtomicU8 = AtomicU8::new(0);
 
+static AUTO_W: AtomicU32 = AtomicU32::new(0);
+static AUTO_H: AtomicU32 = AtomicU32::new(0);
+static AUTO_SRC: AtomicU8 = AtomicU8::new(0);
+
 static REQ_W: AtomicU32 = AtomicU32::new(0);
 static REQ_H: AtomicU32 = AtomicU32::new(0);
+static REQ_SAVE: AtomicBool = AtomicBool::new(true);
+
+fn encode_source(src: &str) -> u8 {
+    match src {
+        "monitor EDID active" => 1,
+        "monitor EDID" => 2,
+        "firmware GOP" => 3,
+        "fallback preset" => 4,
+        "first usable mode" => 5,
+        "fallback 1280x800" => 6,
+        _ => 0,
+    }
+}
+
+fn decode_source(code: u8) -> &'static str {
+    match code {
+        1 => "monitor EDID active",
+        2 => "monitor EDID",
+        3 => "firmware GOP",
+        4 => "fallback preset",
+        5 => "first usable mode",
+        6 => "fallback 1280x800",
+        _ => "default",
+    }
+}
+
+fn record_auto_mode(w: u32, h: u32, src: &str) {
+    AUTO_W.store(w, Ordering::Release);
+    AUTO_H.store(h, Ordering::Release);
+    AUTO_SRC.store(encode_source(src), Ordering::Release);
+}
+
+/// Return the boot-detected preferred resolution and its source description.
+pub fn auto_mode() -> Option<(u32, u32, &'static str)> {
+    let w = AUTO_W.load(Ordering::Acquire);
+    let h = AUTO_H.load(Ordering::Acquire);
+    if w != 0 && h != 0 {
+        Some((w, h, decode_source(AUTO_SRC.load(Ordering::Acquire))))
+    } else {
+        None
+    }
+}
 
 fn backend() -> Backend {
     match BACKEND.load(Ordering::Acquire) {
@@ -154,7 +200,16 @@ pub fn parse_mode(s: &str) -> Option<(u32, u32)> {
 }
 
 fn configure_initial_mode() -> Result<DisplayMode, &'static str> {
-    let current = gop::current_display_probe()?;
+    let (current, edid) = gop::probe_initial_display()?;
+    if let Some(((ew, eh), src)) = edid {
+        crate::serial_println!("[display] {} preferred resolution: {}x{}", src, ew, eh);
+    } else {
+        crate::serial_println!(
+            "[display] no EDID preferred mode; firmware GOP is {}x{}",
+            current.width,
+            current.height
+        );
+    }
 
     // Prefer a directly programmable adapter (Bochs VBE, then VMware SVGA)
     // so arbitrary resolutions work and Boot Services can be exited.  The
@@ -163,19 +218,52 @@ fn configure_initial_mode() -> Result<DisplayMode, &'static str> {
     #[cfg(not(feature = "force-gop"))]
     {
         if vbe::available() {
-            // A fresh boot uses the familiar 1280x800 desktop when it fits.
-            let target = (1280u32, 800u32);
-            if let Ok(stride) = vbe::set_mode(target.0, target.1) {
-                VBE_BASE.store(current.base, Ordering::Relaxed);
-                VBE_RGB.store(current.is_rgb as u8, Ordering::Relaxed);
-                set_backend(Backend::Vbe);
-                return Ok(DisplayMode {
-                    base: current.base,
-                    width: target.0 as usize,
-                    height: target.1 as usize,
-                    stride: stride as usize,
-                    is_rgb: current.is_rgb,
-                });
+            // Try monitor EDID first, then the firmware's active GOP mode,
+            // falling back to 1280x800 only if neither fits. Width must be a
+            // multiple of 8 on Bochs VBE (e.g. 1366 -> 1360).
+            let mut candidates: [(u32, u32, &str); 5] = [(0, 0, ""); 5];
+            let mut count = 0usize;
+            if let Some(((ew, eh), src)) = edid {
+                candidates[count] = (ew, eh, src);
+                count += 1;
+                if ew % 8 != 0 {
+                    candidates[count] = (ew & !7, eh, src);
+                    count += 1;
+                }
+            }
+            let cw = current.width as u32;
+            let ch = current.height as u32;
+            if cw != 0 && ch != 0 {
+                candidates[count] = (cw, ch, "firmware GOP");
+                count += 1;
+                if cw % 8 != 0 {
+                    candidates[count] = (cw & !7, ch, "firmware GOP");
+                    count += 1;
+                }
+            }
+            candidates[count] = (1280, 800, "fallback 1280x800");
+            count += 1;
+
+            for &(tw, th, src) in &candidates[..count] {
+                if let Ok(stride) = vbe::set_mode(tw, th) {
+                    VBE_BASE.store(current.base, Ordering::Relaxed);
+                    VBE_RGB.store(current.is_rgb as u8, Ordering::Relaxed);
+                    set_backend(Backend::Vbe);
+                    record_auto_mode(tw, th, src);
+                    crate::serial_println!(
+                        "[display] Bochs VBE selected {}x{} ({})",
+                        tw,
+                        th,
+                        src
+                    );
+                    return Ok(DisplayMode {
+                        base: current.base,
+                        width: tw as usize,
+                        height: th as usize,
+                        stride: stride as usize,
+                        is_rgb: current.is_rgb,
+                    });
+                }
             }
         }
 
@@ -183,25 +271,57 @@ fn configure_initial_mode() -> Result<DisplayMode, &'static str> {
             // VMware's UEFI GOP only advertises a short fixed mode list;
             // programming the SVGA registers unlocks the full resolution
             // range and removes the need to keep Boot Services alive.
-            let target = (1280u32, 800u32);
-            if let Ok(stride) = svga::set_mode(target.0, target.1) {
-                SVGA_BASE.store(current.base, Ordering::Relaxed);
-                SVGA_RGB.store(current.is_rgb as u8, Ordering::Relaxed);
-                set_backend(Backend::Svga);
-                return Ok(DisplayMode {
-                    base: current.base,
-                    width: target.0 as usize,
-                    height: target.1 as usize,
-                    stride: stride as usize,
-                    is_rgb: current.is_rgb,
-                });
+            // Try monitor EDID first, then the firmware's active GOP mode,
+            // falling back to 1280x800 only if neither fits.
+            let mut candidates: [(u32, u32, &str); 3] = [(0, 0, ""); 3];
+            let mut count = 0usize;
+            if let Some(((ew, eh), src)) = edid {
+                candidates[count] = (ew, eh, src);
+                count += 1;
+            }
+            let cw = current.width as u32;
+            let ch = current.height as u32;
+            if cw != 0 && ch != 0 {
+                candidates[count] = (cw, ch, "firmware GOP");
+                count += 1;
+            }
+            candidates[count] = (1280, 800, "fallback 1280x800");
+            count += 1;
+
+            for &(tw, th, src) in &candidates[..count] {
+                if let Ok(stride) = svga::set_mode(tw, th) {
+                    SVGA_BASE.store(current.base, Ordering::Relaxed);
+                    SVGA_RGB.store(current.is_rgb as u8, Ordering::Relaxed);
+                    set_backend(Backend::Svga);
+                    record_auto_mode(tw, th, src);
+                    crate::serial_println!(
+                        "[display] VMware SVGA selected {}x{} ({})",
+                        tw,
+                        th,
+                        src
+                    );
+                    return Ok(DisplayMode {
+                        base: current.base,
+                        width: tw as usize,
+                        height: th as usize,
+                        stride: stride as usize,
+                        is_rgb: current.is_rgb,
+                    });
+                }
             }
         }
     }
 
     // Real-hardware path: keep UEFI Boot Services alive and use GOP SetMode.
-    let mode = gop::init()?;
+    let (mode, src) = gop::init()?;
     set_backend(Backend::Gop);
+    record_auto_mode(mode.width as u32, mode.height as u32, src);
+    crate::serial_println!(
+        "[display] UEFI GOP selected {}x{} ({})",
+        mode.width,
+        mode.height,
+        src
+    );
     Ok(mode)
 }
 
@@ -301,17 +421,32 @@ pub fn custom_mode_hint() -> alloc::string::String {
     }
 }
 
-/// Queue a runtime resolution switch for the GUI event loop.
+/// Queue a manual runtime resolution switch for the GUI event loop (saved
+/// to `/config/<user>/res` once applied).
 pub fn request(w: u32, h: u32) {
+    REQ_SAVE.store(true, Ordering::Release);
     REQ_W.store(w, Ordering::Release);
     REQ_H.store(h, Ordering::Release);
 }
 
-pub fn take_request() -> Option<(u32, u32)> {
+/// Queue switching back to the auto-detected monitor/driver resolution
+/// without re-saving it as a manual override.
+pub fn request_auto() {
+    let w = AUTO_W.load(Ordering::Acquire);
+    let h = AUTO_H.load(Ordering::Acquire);
+    if w != 0 && h != 0 {
+        REQ_SAVE.store(false, Ordering::Release);
+        REQ_W.store(w, Ordering::Release);
+        REQ_H.store(h, Ordering::Release);
+    }
+}
+
+pub fn take_request() -> Option<(u32, u32, bool)> {
     let w = REQ_W.swap(0, Ordering::AcqRel);
     let h = REQ_H.swap(0, Ordering::AcqRel);
     if w != 0 && h != 0 {
-        Some((w, h))
+        let save = REQ_SAVE.swap(true, Ordering::AcqRel);
+        Some((w, h, save))
     } else {
         None
     }

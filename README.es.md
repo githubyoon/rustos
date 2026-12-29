@@ -165,8 +165,16 @@ UEFI (OVMF / firmware real) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/m
 - **Cambio de resolución**: se cambia en tiempo de ejecución con `res WxH` del shell (alias
   `resolution`) conservando el estado de las aplicaciones, redibujando la disposición de
   ventanas/barra de tareas/terminal y escalando el lienzo de Paint y las vistas de las aplicaciones.
-  - `res` (sin argumentos): muestra la resolución actual, el backend y los modos
-    disponibles.
+  - **Resolución automática al arrancar**: al iniciar, RustOS consulta la
+    resolución nativa/preferida del monitor mediante UEFI EDID (`EdidActive` y
+    luego `EdidDiscovered`), recurre al modo GOP activo del firmware si no hay
+    EDID utilizable y usa `1280x800` solo si ninguno encaja (en Bochs VBE
+    redondeando el ancho hacia abajo a un múltiplo de 8). Las anulaciones
+    manuales guardadas en `/config/<user>/res` se siguen aplicando.
+  - `res` (sin argumentos): muestra la resolución actual, el backend, el estado
+    automático/manual, el modo preferido detectado y los modos disponibles.
+  - `res auto` (`res reset`): borra el modo manual guardado y vuelve al modo
+    preferido del monitor/controlador.
   - **34 presets**: 640x480, 720x480, 720x576, 800x600, 832x624, 960x540, 960x640,
     1024x600, 1024x768, 1152x864, 1280x720, 1280x768, 1280x800, 1280x960, 1280x1024,
     1360x768, 1366x768, 1400x1050, 1440x900, 1600x900, 1600x1200, 1680x1050, 1920x1080,
@@ -352,7 +360,8 @@ mismo shell.
 | `date set YYYY-MM-DD HH:MM:SS` | Ajusta la hora del CMOS RTC (`HH:MM:SS` solo permitido) |
 | `settime YYYY-MM-DD HH:MM:SS` | Ajusta el reloj (igual que `date set`) |
 | `time` | Alias de `date` |
-| `res` | Muestra la resolución actual y los modos soportados |
+| `res` | Muestra la resolución actual, estado auto/manual, modo preferido y modos soportados |
+| `res auto` | Sigue el modo preferido del monitor/controlador (limpia `/config/<user>/res`; alias `res reset`) |
 | `res WxH` | Cambia la resolución en tiempo de ejecución (34 presets o personalizada 640x480..8192x8192) |
 | `resolution WxH` | Alias de `res` |
 | `scale [PCT\|auto\|reset]` | Muestra o fija la escala de interfaz (`auto`/`reset`, `50..400`, `0.5..4.0` o `150%`; se guarda en `/config/<user>/scale`) |

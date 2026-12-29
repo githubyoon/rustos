@@ -164,7 +164,16 @@ UEFI (OVMF / real firmware) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/m
 - **Auflösungswechsel**: zur Laufzeit mit Shell-`res WxH` (Alias `resolution`), wobei der
   App-Zustand erhalten bleibt, Fenster-/Taskleisten-/Terminal-Layout neu gezeichnet und
   Paint-Canvas sowie App-Ansichten skaliert werden.
-  - `res` (ohne Argument): zeigt aktuelle Auflösung, Backend und verfügbare Modi.
+  - **Automatische Startauflösung**: Beim Start liest RustOS die native bzw.
+    bevorzugte Auflösung des Monitors über UEFI-EDID (`EdidActive`, dann
+    `EdidDiscovered`), übernimmt andernfalls den aktiven GOP-Modus der Firmware
+    und fällt nur auf `1280x800` zurück, wenn beides nicht passt (bei Bochs VBE
+    wird die Breite auf ein Vielfaches von 8 abgerundet). Manuelle Werte in
+    `/config/<user>/res` werden weiterhin angewendet.
+  - `res` (ohne Argument): zeigt aktuelle Auflösung, Backend, Auto-/Manuell-
+    Status, erkannten bevorzugten Modus und verfügbare Modi.
+  - `res auto` (`res reset`): löscht die manuelle Überschreibung und kehrt zum
+    bevorzugten Monitor-/Treiber-Modus zurück.
   - **34 Voreinstellungen**: 640x480, 720x480, 720x576, 800x600, 832x624, 960x540, 960x640,
     1024x600, 1024x768, 1152x864, 1280x720, 1280x768, 1280x800, 1280x960, 1280x1024,
     1360x768, 1366x768, 1400x1050, 1440x900, 1600x900, 1600x1200, 1680x1050, 1920x1080,
@@ -346,7 +355,8 @@ serielle Eingabe in dieselbe Shell.
 | `date set YYYY-MM-DD HH:MM:SS` | CMOS-RTC-Zeit setzen (nur `HH:MM:SS` erlaubt) |
 | `settime YYYY-MM-DD HH:MM:SS` | Uhr setzen (wie `date set`) |
 | `time` | Alias für `date` |
-| `res` | Aktuelle Auflösung und unterstützte Modi anzeigen |
+| `res` | Aktuelle Auflösung, Auto-/Manuell-Status, bevorzugten Modus und unterstützte Modi anzeigen |
+| `res auto` | Bevorzugtem Monitor-/Treiber-Modus folgen (löscht `/config/<user>/res`; Alias `res reset`) |
 | `res WxH` | Auflösung zur Laufzeit umschalten (34 Voreinstellungen oder benutzerdefiniert 640x480..8192x8192) |
 | `resolution WxH` | Alias für `res` |
 | `scale [PCT\|auto\|reset]` | UI-Skalierung anzeigen/überschreiben (`auto`/`reset`, `50..400`, `0.5..4.0` oder `150%`; in `/config/<user>/scale` gespeichert) |

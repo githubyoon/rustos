@@ -124,7 +124,12 @@ UEFI (OVMF / 真实固件) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/ma
     文件时会先询问 `Overwrite? [y/N]`。
 - **分辨率切换**：在 shell 中通过 `res WxH` (别名 `resolution`) 运行时切换，同时保留
   应用状态，重新绘制窗口/任务栏/终端布局，并缩放 Paint 画布和应用视图。
-  - `res` (无参数)：显示当前分辨率、后端和可用模式。
+  - **启动时自动匹配分辨率**：启动时通过 UEFI EDID（先 `EdidActive` 再
+    `EdidDiscovered`）读取显示器的原生/首选分辨率；若不可用则沿用固件当前的 GOP 模式，
+    仅当两者均不适用时回退到 `1280x800`（Bochs VBE 下宽度向下对齐为 8 的倍数）。
+    `/config/<user>/res` 中保存的手动设置仍会生效。
+  - `res` (无参数)：显示当前分辨率、后端、自动/手动状态、检测到的首选模式和可用模式。
+  - `res auto` (`res reset`)：清除手动保存的分辨率并切回显示器/驱动首选模式。
   - **34 种预设**：640x480, 720x480, 720x576, 800x600, 832x624, 960x540, 960x640,
     1024x600, 1024x768, 1152x864, 1280x720, 1280x768, 1280x800, 1280x960, 1280x1024,
     1360x768, 1366x768, 1400x1050, 1440x900, 1600x900, 1600x1200, 1680x1050,
@@ -274,7 +279,8 @@ X11/XWayland (`GDK_BACKEND=x11`) 上打开 GTK 窗口；vmmouse 以绝对坐标�
 | `date set YYYY-MM-DD HH:MM:SS` | 设置 CMOS RTC 时间 (允许只用 `HH:MM:SS`) |
 | `settime YYYY-MM-DD HH:MM:SS` | 设置时钟 (与 `date set` 相同) |
 | `time` | `date` 的别名 |
-| `res` | 显示当前分辨率和支持的模式 |
+| `res` | 显示当前分辨率、自动/手动状态、首选模式和支持的模式 |
+| `res auto` | 跟随显示器/驱动首选模式（清除 `/config/<user>/res`；别名 `res reset`） |
 | `res WxH` | 运行时切换分辨率 (34 种预设或自定义 640x480..8192x8192) |
 | `resolution WxH` | `res` 的别名 |
 | `scale [PCT\|auto\|reset]` | 显示或覆盖 UI 缩放 (`auto`/`reset`、`50..400`、`0.5..4.0` 或 `150%`；保存在 `/config/<user>/scale`) |

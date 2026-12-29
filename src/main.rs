@@ -278,10 +278,20 @@ fn main() -> Status {
         fb_params.base,
         (fb_params.stride * fb_params.height * 4) / 1024
     );
-    kprintln!(
-        "  display     : {} runtime mode switching",
-        display::backend_name()
-    );
+    if let Some((aw, ah, src)) = display::auto_mode() {
+        kprintln!(
+            "  display     : {} (auto: {}x{}, {})",
+            display::backend_name(),
+            aw,
+            ah,
+            src
+        );
+    } else {
+        kprintln!(
+            "  display     : {} runtime mode switching",
+            display::backend_name()
+        );
+    }
     kprintln!("  heap        : {} KiB", allocator::HEAP_SIZE / 1024);
     kprintln!();
 

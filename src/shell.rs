@@ -1025,7 +1025,7 @@ fn print_one_command(command: &str) {
         "cd" => kprintln!("cd PATH  change directory; supports ., .., and absolute paths"),
         "date" | "time" => kprintln!("date [set YYYY-MM-DD HH:MM:SS]  show or set the RTC clock"),
         "settime" => kprintln!("settime YYYY-MM-DD HH:MM:SS  set the displayed system clock"),
-        "res" | "resolution" => kprintln!("res [WIDTHxHEIGHT]  show or change display resolution"),
+        "res" | "resolution" => kprintln!("res [auto | WIDTHxHEIGHT]  show or change display resolution"),
         "scale" => kprintln!("scale [auto | 50..400 | 0.5..4.0]  show or set UI scale (saved in /config/<user>/scale)"),
         "alias" => {
             kprintln!("alias [NAME[=VALUE]]  list, show, or define a shell alias");
@@ -1626,12 +1626,17 @@ fn execute_single(line: &str, history: &History) {
         "res" | "resolution" => {
             if rest.is_empty() {
                 let (w, h) = crate::fb::screen_size();
+                let saved = crate::config::load_res();
                 kprintln!(
-                    "current resolution: {}x{} ({})",
+                    "current resolution: {}x{} ({}, {})",
                     w,
                     h,
-                    crate::display::backend_name()
+                    crate::display::backend_name(),
+                    if saved.is_some() { "manual" } else { "auto" }
                 );
+                if let Some((aw, ah, src)) = crate::display::auto_mode() {
+                    kprintln!("preferred mode: {}x{} ({})", aw, ah, src);
+                }
                 kprintln!("available modes:");
                 let modes = crate::display::available_modes();
                 if modes.is_empty() {
@@ -1650,6 +1655,20 @@ fn execute_single(line: &str, history: &History) {
                     }
                 }
                 kprintln!("{}", crate::display::custom_mode_hint());
+                kprintln!("use 'res auto' to follow the monitor/driver preferred mode");
+            } else if rest.eq_ignore_ascii_case("auto") || rest.eq_ignore_ascii_case("reset") {
+                crate::config::clear_res();
+                if let Some((aw, ah, src)) = crate::display::auto_mode() {
+                    let (cw, ch) = crate::fb::screen_size();
+                    if (cw as u32, ch as u32) == (aw, ah) {
+                        kprintln!("res: auto mode active ({}x{}, {})", aw, ah, src);
+                    } else {
+                        crate::display::request_auto();
+                        kprintln!("res: switching to auto {}x{} ({})...", aw, ah, src);
+                    }
+                } else {
+                    kprintln!("res: auto mode saved (no preferred mode recorded)");
+                }
             } else if let Some((w, h)) = crate::display::parse_mode(rest) {
                 match crate::display::check_mode(w, h) {
                     Ok(()) => {
@@ -1664,7 +1683,7 @@ fn execute_single(line: &str, history: &History) {
                     Err(e) => kprintln!("res: {}x{}: {}", w, h, e),
                 }
             } else {
-                kprintln!("usage: res [WxH]  e.g. res 1920x1080, res 1360x768 (run 'res' for modes)");
+                kprintln!("usage: res [auto | WxH]  e.g. res auto, res 1920x1080, res 1360x768");
             }
         }
         "scale" => {

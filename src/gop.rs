@@ -15,8 +15,9 @@ use core::ffi::c_void;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
 use spin::Mutex;
-use uefi::boot;
+use uefi::boot::{self, OpenProtocolAttributes, OpenProtocolParams};
 use uefi::proto::console::gop::{GraphicsOutput, Mode, PixelFormat};
+use uefi::proto::unsafe_protocol;
 use uefi::Identify;
 use uefi::Handle;
 use x86_64::instructions::interrupts as cpu_int;
@@ -27,6 +28,90 @@ use x86_64::structures::gdt::SegmentSelector;
 use crate::display::{DisplayMode, MAX_H, MAX_W, MIN_H, MIN_W};
 
 static GOP_HANDLE: AtomicUsize = AtomicUsize::new(0);
+
+/// Standard UEFI `EFI_EDID_ACTIVE_PROTOCOL` (overrides applied by firmware).
+#[repr(C)]
+#[unsafe_protocol("bd8c1056-9f36-44ec-92a8-a6337f817986")]
+struct EdidActive {
+    size_of_edid: u32,
+    edid: *const u8,
+}
+
+/// Standard UEFI `EFI_EDID_DISCOVERED_PROTOCOL` (raw EDID from the monitor).
+#[repr(C)]
+#[unsafe_protocol("1c0c34f6-d380-41fa-a049-8ad06c1a66aa")]
+struct EdidDiscovered {
+    size_of_edid: u32,
+    edid: *const u8,
+}
+
+/// Validate a base 128-byte EDID block and extract its preferred active timing.
+/// DTD #1 (offset 54) is the monitor's preferred/native resolution per EDID
+/// 1.3+; if it holds a non-timing monitor descriptor, DTD #2..#4 are checked.
+fn parse_edid_preferred(bytes: &[u8]) -> Option<(u32, u32)> {
+    const HEADER: [u8; 8] = [0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00];
+    if bytes.len() < 128 || bytes[..8] != HEADER {
+        return None;
+    }
+    let sum = bytes[..128].iter().fold(0u8, |acc, &b| acc.wrapping_add(b));
+    if sum != 0 {
+        return None;
+    }
+    for off in [54usize, 72, 90, 108] {
+        let pixel_clock = u16::from_le_bytes([bytes[off], bytes[off + 1]]);
+        if pixel_clock == 0 {
+            continue;
+        }
+        let h_active = bytes[off + 2] as u32 | (((bytes[off + 4] as u32) >> 4) << 8);
+        let v_active = bytes[off + 5] as u32 | (((bytes[off + 7] as u32) >> 4) << 8);
+        if h_active >= MIN_W && v_active >= MIN_H && h_active <= MAX_W && v_active <= MAX_H {
+            return Some((h_active, v_active));
+        }
+    }
+    None
+}
+
+fn read_edid_protocol<P: uefi::proto::ProtocolPointer + ?Sized>(
+    handle: Handle,
+    extract: impl FnOnce(&P) -> Option<&[u8]>,
+) -> Option<(u32, u32)> {
+    let params = OpenProtocolParams {
+        handle,
+        agent: boot::image_handle(),
+        controller: None,
+    };
+    // SAFETY: GetProtocol is read-only and does not take exclusive ownership.
+    // Boot Services remain active while probing at boot.
+    let proto = unsafe {
+        boot::open_protocol::<P>(params, OpenProtocolAttributes::GetProtocol)
+    }
+    .ok()?;
+    let bytes = extract(&*proto)?;
+    parse_edid_preferred(bytes)
+}
+
+/// Probe the monitor's preferred native resolution from UEFI EDID protocols
+/// attached to `handle` (`EdidActive` first, then `EdidDiscovered`).
+fn probe_edid_preferred(handle: Handle) -> Option<((u32, u32), &'static str)> {
+    let active = read_edid_protocol::<EdidActive>(handle, |p| {
+        if p.edid.is_null() || p.size_of_edid < 128 {
+            return None;
+        }
+        // SAFETY: firmware provides a read-only buffer of `size_of_edid` bytes.
+        Some(unsafe { core::slice::from_raw_parts(p.edid, (p.size_of_edid as usize).min(256)) })
+    });
+    if let Some(mode) = active {
+        return Some((mode, "monitor EDID active"));
+    }
+    let discovered = read_edid_protocol::<EdidDiscovered>(handle, |p| {
+        if p.edid.is_null() || p.size_of_edid < 128 {
+            return None;
+        }
+        // SAFETY: firmware provides a read-only buffer of `size_of_edid` bytes.
+        Some(unsafe { core::slice::from_raw_parts(p.edid, (p.size_of_edid as usize).min(256)) })
+    });
+    discovered.map(|mode| (mode, "monitor EDID"))
+}
 
 #[derive(Clone, Copy)]
 struct FirmwareTables {
@@ -212,35 +297,30 @@ fn with_firmware_tables<R>(f: impl FnOnce() -> R) -> R {
     result
 }
 
-/// Read the current framebuffer geometry from the first UEFI GOP handle.
-/// Used to discover the framebuffer base/format before choosing a backend.
-pub fn current_display_probe() -> Result<DisplayMode, &'static str> {
+/// Read the current framebuffer geometry and any monitor EDID preferred mode
+/// from the primary UEFI GOP handle before choosing a backend.
+pub fn probe_initial_display(
+) -> Result<(DisplayMode, Option<((u32, u32), &'static str)>), &'static str> {
     let handle = boot::get_handle_for_protocol::<GraphicsOutput>()
         .map_err(|_| "UEFI GOP not found")?;
+    let edid = probe_edid_preferred(handle);
     let mut gop = boot::open_protocol_exclusive::<GraphicsOutput>(handle)
         .map_err(|_| "cannot open UEFI GOP")?;
-    current_display(&mut gop)
+    let display = current_display(&mut gop)?;
+    Ok((display, edid))
 }
 
-fn find_best_handle() -> Result<(Handle, DisplayMode), &'static str> {
+fn find_best_handle() -> Result<(Handle, DisplayMode, &'static str), &'static str> {
     let handles = boot::locate_handle_buffer(boot::SearchType::ByProtocol(
         &<GraphicsOutput as Identify>::GUID,
     ))
     .map_err(|_| "UEFI GOP not found")?;
 
     for &handle in handles.iter() {
+        let edid = probe_edid_preferred(handle);
         let Ok(mut gop) = boot::open_protocol_exclusive::<GraphicsOutput>(handle) else {
             continue;
         };
-
-        // First usable preferred mode.
-        let mut chosen: Option<Mode> = None;
-        for &(pw, ph) in INIT_PREF {
-            if let Some(m) = find_mode(&gop, pw, ph, None) {
-                chosen = Some(m);
-                break;
-            }
-        }
 
         let cur_usable = {
             let info = gop.current_mode_info();
@@ -253,9 +333,35 @@ fn find_best_handle() -> Result<(Handle, DisplayMode), &'static str> {
                 && info.stride() >= w
         };
 
+        // Selection priority:
+        // 1. Monitor's native/preferred resolution reported via UEFI EDID.
+        // 2. Current active firmware GOP mode (avoids pointless switches when
+        //    the display firmware already matched the monitor).
+        // 3. Common desktop fallback list, then any usable linear mode.
+        let mut chosen: Option<Mode> = None;
+        let mut source = "firmware GOP";
+
+        if let Some(((ew, eh), edid_src)) = edid {
+            if let Some(m) = find_mode(&gop, ew, eh, None) {
+                chosen = Some(m);
+                source = edid_src;
+            }
+        }
+
+        if chosen.is_none() && !cur_usable {
+            for &(pw, ph) in INIT_PREF {
+                if let Some(m) = find_mode(&gop, pw, ph, None) {
+                    chosen = Some(m);
+                    source = "fallback preset";
+                    break;
+                }
+            }
+        }
+
         if chosen.is_none() && !cur_usable {
             // Last resort: any usable linear mode.
             chosen = gop.modes().find(|m| mode_geometry(m).is_some());
+            source = "first usable mode";
         }
 
         if let Some(m) = chosen {
@@ -270,21 +376,23 @@ fn find_best_handle() -> Result<(Handle, DisplayMode), &'static str> {
                     if !cur_usable {
                         continue;
                     }
+                    source = "firmware GOP";
                 }
             }
         }
 
         if let Ok(display) = current_display(&mut gop) {
-            return Ok((handle, display));
+            return Ok((handle, display, source));
         }
     }
     Err("UEFI GOP has no usable 32bpp linear mode")
 }
 
-/// Locate the active GOP, choose a comfortable initial mode, keep Boot
-/// Services alive for runtime switching, and return the framebuffer geometry.
+/// Locate the active GOP, match the monitor/firmware resolution, keep Boot
+/// Services alive for runtime switching, and return the framebuffer geometry
+/// plus the resolution selection source.
 /// Must be called before our own GDT/IDT takeover.
-pub fn init() -> Result<DisplayMode, &'static str> {
+pub fn init() -> Result<(DisplayMode, &'static str), &'static str> {
     // Capture the firmware's tables before anything replaces them.
     let fw = FirmwareTables {
         gdt: sgdt(),
@@ -297,10 +405,10 @@ pub fn init() -> Result<DisplayMode, &'static str> {
         gs: GS::get_reg(),
     };
 
-    let (handle, mode) = find_best_handle()?;
+    let (handle, mode, source) = find_best_handle()?;
     GOP_HANDLE.store(handle.as_ptr() as usize, Ordering::Release);
     *FW_TABLES.lock() = Some(fw);
-    Ok(mode)
+    Ok((mode, source))
 }
 
 /// Check whether the firmware advertises a usable mode of exactly `w` x `h`.

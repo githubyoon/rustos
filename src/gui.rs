@@ -2012,13 +2012,15 @@ pub fn run(shell: &mut Shell) -> ! {
         }
 
         // Apply a queued runtime resolution switch between frames.
-        if let Some((rw, rh)) = crate::display::take_request() {
+        if let Some((rw, rh, save)) = crate::display::take_request() {
             let _ = fb::take_relayout_request();
             match crate::display::set_mode(rw, rh) {
                 Ok(mode) => {
                     let old_is_rgb = fb::is_rgb();
                     if fb::resize_mode(&mode) {
-                        crate::config::save_res(mode.width, mode.height);
+                        if save {
+                            crate::config::save_res(mode.width, mode.height);
+                        }
                         apps::reformat_paint(old_is_rgb, mode.is_rgb);
                         gui.relayout(mode.width, mode.height);
                         gui.prepare_app();

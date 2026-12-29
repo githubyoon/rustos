@@ -163,7 +163,16 @@ UEFI (OVMF / real firmware) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/m
 - **Resolution switching**: switch at runtime with shell `res WxH` (alias
   `resolution`) while preserving app state, redrawing windows/taskbar/terminal
   layout and scaling the Paint canvas and app views.
-  - `res` (no argument): shows current resolution, backend, and available modes.
+  - **Automatic boot resolution**: on startup, RustOS queries the monitor's
+    native/preferred timing via UEFI EDID (`EdidActive`, then `EdidDiscovered`),
+    falls back to the firmware's active GOP mode if EDID is absent or
+    unsupported, and uses `1280x800` only if neither fits (rounding width down
+    to a multiple of 8 on Bochs VBE). Saved manual overrides in
+    `/config/<user>/res` still apply after boot/login.
+  - `res` (no argument): shows current resolution, backend, manual/auto state,
+    the detected preferred mode, and available modes.
+  - `res auto` (`res reset`): clears the saved manual override and switches back
+    to the monitor/driver preferred mode.
   - **34 presets**: 640x480, 720x480, 720x576, 800x600, 832x624, 960x540,
     960x640, 1024x600, 1024x768, 1152x864, 1280x720, 1280x768, 1280x800,
     1280x960, 1280x1024, 1360x768, 1366x768, 1400x1050, 1440x900, 1600x900,
@@ -348,7 +357,8 @@ same shell.
 | `date set YYYY-MM-DD HH:MM:SS` | Set CMOS RTC time (`HH:MM:SS` alone allowed) |
 | `settime YYYY-MM-DD HH:MM:SS` | Set clock (same as `date set`) |
 | `time` | Alias for `date` |
-| `res` | Show current resolution and supported modes |
+| `res` | Show current resolution, auto/manual mode, preferred mode, and supported modes |
+| `res auto` | Follow the monitor/driver preferred mode (clears `/config/<user>/res`; alias `res reset`) |
 | `res WxH` | Switch resolution at runtime (34 presets or custom 640x480..8192x8192) |
 | `resolution WxH` | Alias for `res` |
 | `scale [PCT\|auto\|reset]` | Show or override UI scale (`auto`/`reset`, `50..400`, `0.5..4.0`, or `150%`; saved in `/config/<user>/scale`) |
