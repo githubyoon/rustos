@@ -96,6 +96,19 @@ impl AppKind {
         }
     }
 
+    /// Short label used by the dock and application launcher.
+    fn label(self) -> &'static str {
+        match self {
+            AppKind::Terminal => "Terminal",
+            AppKind::Files => "Files",
+            AppKind::Paint => "Paint",
+            AppKind::Clock => "Clock",
+            AppKind::Monitor => "Monitor",
+            AppKind::Snake => "Snake",
+            AppKind::Settings => "Settings",
+        }
+    }
+
     /// Accent colour used for the window title icon and dock indicator.
     fn color(self) -> u32 {
         match self {
@@ -110,38 +123,70 @@ impl AppKind {
     }
 }
 
-#[derive(Clone, Copy)]
-enum BtnAction {
-    App(AppKind),
-    Command(&'static str),
-}
-
-#[derive(Clone, Copy)]
-struct Btn {
-    label: &'static str,
-    action: BtnAction,
-    /// 0 = normal, 1 = app launcher, 2 = destructive.
-    kind: u8,
-    color: u32,
-}
-
-const BTNS: [Btn; 11] = [
-    Btn { label: "Terminal", action: BtnAction::App(AppKind::Terminal), kind: 1, color: 0x38BDF8 },
-    Btn { label: "Files", action: BtnAction::App(AppKind::Files), kind: 1, color: 0xFBBF24 },
-    Btn { label: "Paint", action: BtnAction::App(AppKind::Paint), kind: 1, color: 0xF472B6 },
-    Btn { label: "Clock", action: BtnAction::App(AppKind::Clock), kind: 1, color: 0xA78BFA },
-    Btn { label: "Monitor", action: BtnAction::App(AppKind::Monitor), kind: 1, color: 0x34D399 },
-    Btn { label: "Snake", action: BtnAction::App(AppKind::Snake), kind: 1, color: 0xA3E635 },
-    Btn { label: "Settings", action: BtnAction::App(AppKind::Settings), kind: 1, color: 0xE2E8F0 },
-    Btn { label: "Help", action: BtnAction::Command("help"), kind: 0, color: 0x94A3B8 },
-    Btn { label: "Clear", action: BtnAction::Command("clear"), kind: 0, color: 0x64748B },
-    Btn { label: "Reboot", action: BtnAction::Command("reboot"), kind: 2, color: 0xFB7185 },
-    Btn { label: "Shutdown", action: BtnAction::Command("shutdown"), kind: 2, color: 0xF87171 },
+/// Applications shown in the launcher popup (and reachable from there only;
+/// the taskbar itself stays limited to the launcher + active window).
+const MENU_APPS: [AppKind; 7] = [
+    AppKind::Terminal,
+    AppKind::Files,
+    AppKind::Paint,
+    AppKind::Clock,
+    AppKind::Monitor,
+    AppKind::Snake,
+    AppKind::Settings,
 ];
 
-fn app_button_index(app: AppKind) -> Option<usize> {
-    BTNS.iter()
-        .position(|b| matches!(b.action, BtnAction::App(a) if a == app))
+/// System commands in the launcher footer: (label, shell command, danger).
+const MENU_CMDS: [(&str, &str, bool); 4] = [
+    ("Help", "help", false),
+    ("Clear", "clear", false),
+    ("Reboot", "reboot", true),
+    ("Shutdown", "shutdown", true),
+];
+
+const DOCK_MAX_BUTTONS: usize = 2;
+
+#[derive(Clone, Copy)]
+struct DockLayout {
+    rects: [(i32, i32, i32, i32); DOCK_MAX_BUTTONS],
+    count: usize,
+    pad: i32,
+}
+
+#[derive(Clone, Copy)]
+struct LauncherLayout {
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    scale: i32,
+    text_scale: i32,
+    app_rects: [(i32, i32, i32, i32); MENU_APPS.len()],
+    cmd_rects: [(i32, i32, i32, i32); MENU_CMDS.len()],
+}
+
+#[derive(Clone, Copy)]
+struct Layout {
+    scale_milli: i32,
+    topbar_h: i32,
+    dock_h: i32,
+    title_h: i32,
+    btn_h: i32,
+    close_w: i32,
+    close_h: i32,
+    win_pad: i32,
+    border: i32,
+    shadow: i32,
+    outline_t: i32,
+    bar_line_h: i32,
+    accent_w: i32,
+    sep_h: i32,
+    wall_band: i32,
+    win_x: i32,
+    win_y: i32,
+    win_w: i32,
+    win_h: i32,
+    dock_y: i32,
+    btn_y: i32,
 }
 
 struct StrBuf {
@@ -210,14 +255,14 @@ struct Gui {
     last_title_click_tick: u64,
     last_title_click_pos: (i32, i32),
     hover_btn: i32,
+    hover_launch: i32,
     hover_min: bool,
     hover_max: bool,
     hover_close: bool,
 
     dock_y: i32,
     btn_y: i32,
-    btn_x: [i32; BTNS.len()],
-    btn_w: [i32; BTNS.len()],
+    launcher_open: bool,
 
     clock_buf: [u8; 32],
     clock_len: usize,
@@ -272,37 +317,17 @@ fn lerp_rgb(a: u32, b: u32, num: i32, den: i32) -> u32 {
     out
 }
 
-fn compute_layout(
-    w: i32,
-    h: i32,
-    cell: i32,
-) -> (
-    i32,
-    i32,
-    i32,
-    i32,
-    i32,
-    i32,
-    i32,
-    i32,
-    i32,
-    i32,
-    i32,
-    i32,
-    i32,
-    i32,
-    i32,
-    i32,
-    i32,
-    i32,
-    i32,
-    i32,
-    i32,
-    [i32; BTNS.len()],
-    [i32; BTNS.len()],
-) {
+fn compute_layout(w: i32, h: i32, cell: i32) -> Layout {
     let s = fb::ui_scale_milli(w.max(1) as usize, h.max(1) as usize);
     let sp = |px: i32| fb::scale_px(px, s);
+    // The taskbar keeps at least the 100% scale and a 16px font cell so it
+    // stays legible and anchored on-screen when the rest of the UI is scaled
+    // down. Its reserved height is always part of the desktop layout.
+    let dock_scale = s.max(1000);
+    let dsp = |px: i32| fb::scale_px(px, dock_scale);
+    let dock_cell = cell.max(16);
+    let dock_btn_h = dsp(BTN_H).max(dock_cell + dsp(8));
+    let dock_h = dsp(DOCK_H).max(dock_btn_h + dsp(16));
 
     let bar_line_h = sp(2).max(1);
     let border = sp(2).max(1);
@@ -315,7 +340,6 @@ fn compute_layout(
 
     let topbar_h = sp(TOPBAR_H).max(cell + sp(12));
     let btn_h = sp(BTN_H).max(cell + sp(8));
-    let dock_h = sp(DOCK_H).max(btn_h + sp(16));
     let title_h = sp(TITLE_H).max(cell + sp(10));
     let close_w = sp(CLOSE_W).max(cell + sp(12));
     let close_h = sp(CLOSE_H).max(cell + sp(6));
@@ -333,50 +357,37 @@ fn compute_layout(
             .min(avail_h - min_margin)
     } else {
         (avail_h - 110).min(580).max(220).min(avail_h - 16)
-    };
+    }
+    .max(1);
     let win_x = (w - win_w) / 2;
     let win_y = topbar_h + (avail_h - win_h) / 2;
 
-    // Compute dock button widths; tighten padding/gap on tighter screens.
-    let n = BTNS.len();
-    let mut pad = sp(16);
-    let mut gap = sp(6);
-    let min_pad = 8;
-    let min_gap = 2;
-    let side_margin = 16;
-    let mut widths = [0i32; BTNS.len()];
-    let mut total;
-    loop {
-        total = 0;
-        for i in 0..n {
-            widths[i] = BTNS[i].label.len() as i32 * cell + pad * 2;
-            total += widths[i];
-        }
-        total += gap * (n as i32 - 1);
-        if total <= w - side_margin || (pad <= min_pad && gap <= min_gap) {
-            break;
-        }
-        if pad > min_pad {
-            pad = (pad - 2).max(min_pad);
-        }
-        if pad < sp(10).max(10) && gap > min_gap {
-            gap = (gap - 1).max(min_gap);
-        }
-    }
-    let mut btn_x = [0i32; BTNS.len()];
-    let mut x = ((w - total) / 2).max(4);
-    for i in 0..n {
-        btn_x[i] = x;
-        x += widths[i] + gap;
-    }
     let dock_y = h - dock_h;
-    let btn_y = dock_y + (dock_h - btn_h) / 2;
+    let btn_y = dock_y + (dock_h - dock_btn_h) / 2;
 
-    (
-        s, topbar_h, dock_h, title_h, btn_h, close_w, close_h, win_pad, border, shadow, outline_t,
-        bar_line_h, accent_w, sep_h, wall_band, win_x, win_y, win_w, win_h, dock_y, btn_y, btn_x,
-        widths,
-    )
+    Layout {
+        scale_milli: s,
+        topbar_h,
+        dock_h,
+        title_h,
+        btn_h,
+        close_w,
+        close_h,
+        win_pad,
+        border,
+        shadow,
+        outline_t,
+        bar_line_h,
+        accent_w,
+        sep_h,
+        wall_band,
+        win_x,
+        win_y,
+        win_w,
+        win_h,
+        dock_y,
+        btn_y,
+    }
 }
 
 impl Gui {
@@ -384,57 +395,32 @@ impl Gui {
         let w = w as i32;
         let h = h as i32;
         let cell = fb::cell_size().0.max(8) as i32;
-        let (
-            scale_milli,
-            topbar_h,
-            dock_h,
-            title_h,
-            btn_h,
-            close_w,
-            close_h,
-            win_pad,
-            border,
-            shadow,
-            outline_t,
-            bar_line_h,
-            accent_w,
-            sep_h,
-            wall_band,
-            win_x,
-            win_y,
-            win_w,
-            win_h,
-            dock_y,
-            btn_y,
-            btn_x,
-            btn_w,
-        ) = compute_layout(w, h, cell);
-
+        let l = compute_layout(w, h, cell);
         let ticks = TICKS.load(Ordering::Relaxed);
         let mut gui = Gui {
             w,
             h,
             cell,
-            scale_milli,
-            topbar_h,
-            dock_h,
-            title_h,
-            btn_h,
-            close_w,
-            close_h,
-            win_pad,
-            border,
-            shadow,
-            outline_t,
-            bar_line_h,
-            accent_w,
-            sep_h,
-            wall_band,
-            win_x,
-            win_y,
-            win_w,
-            win_h,
-            normal_rect: (win_x, win_y, win_w, win_h),
+            scale_milli: l.scale_milli,
+            topbar_h: l.topbar_h,
+            dock_h: l.dock_h,
+            title_h: l.title_h,
+            btn_h: l.btn_h,
+            close_w: l.close_w,
+            close_h: l.close_h,
+            win_pad: l.win_pad,
+            border: l.border,
+            shadow: l.shadow,
+            outline_t: l.outline_t,
+            bar_line_h: l.bar_line_h,
+            accent_w: l.accent_w,
+            sep_h: l.sep_h,
+            wall_band: l.wall_band,
+            win_x: l.win_x,
+            win_y: l.win_y,
+            win_w: l.win_w,
+            win_h: l.win_h,
+            normal_rect: (l.win_x, l.win_y, l.win_w, l.win_h),
             maximized: false,
             fullscreen: false,
             pre_fullscreen_max: false,
@@ -452,13 +438,13 @@ impl Gui {
             last_title_click_tick: 0,
             last_title_click_pos: (-1, -1),
             hover_btn: -1,
+            hover_launch: -1,
             hover_min: false,
             hover_max: false,
             hover_close: false,
-            dock_y,
-            btn_y,
-            btn_x,
-            btn_w,
+            dock_y: l.dock_y,
+            btn_y: l.btn_y,
+            launcher_open: false,
             clock_buf: [0; 32],
             clock_len: 0,
             wallpaper: crate::config::wallpaper(),
@@ -474,65 +460,40 @@ impl Gui {
         let w = w as i32;
         let h = h as i32;
         let cell = fb::cell_size().0.max(8) as i32;
-        let (
-            scale_milli,
-            topbar_h,
-            dock_h,
-            title_h,
-            btn_h,
-            close_w,
-            close_h,
-            win_pad,
-            border,
-            shadow,
-            outline_t,
-            bar_line_h,
-            accent_w,
-            sep_h,
-            wall_band,
-            win_x,
-            win_y,
-            win_w,
-            win_h,
-            dock_y,
-            btn_y,
-            btn_x,
-            btn_w,
-        ) = compute_layout(w, h, cell);
-
+        let l = compute_layout(w, h, cell);
         self.w = w;
         self.h = h;
         self.cell = cell;
-        self.scale_milli = scale_milli;
-        self.topbar_h = topbar_h;
-        self.dock_h = dock_h;
-        self.title_h = title_h;
-        self.btn_h = btn_h;
-        self.close_w = close_w;
-        self.close_h = close_h;
-        self.win_pad = win_pad;
-        self.border = border;
-        self.shadow = shadow;
-        self.outline_t = outline_t;
-        self.bar_line_h = bar_line_h;
-        self.accent_w = accent_w;
-        self.sep_h = sep_h;
-        self.wall_band = wall_band;
-        self.win_x = win_x;
-        self.win_y = win_y;
-        self.win_w = win_w;
-        self.win_h = win_h;
-        self.normal_rect = (win_x, win_y, win_w, win_h);
+        self.scale_milli = l.scale_milli;
+        self.topbar_h = l.topbar_h;
+        self.dock_h = l.dock_h;
+        self.title_h = l.title_h;
+        self.btn_h = l.btn_h;
+        self.close_w = l.close_w;
+        self.close_h = l.close_h;
+        self.win_pad = l.win_pad;
+        self.border = l.border;
+        self.shadow = l.shadow;
+        self.outline_t = l.outline_t;
+        self.bar_line_h = l.bar_line_h;
+        self.accent_w = l.accent_w;
+        self.sep_h = l.sep_h;
+        self.wall_band = l.wall_band;
+        self.win_x = l.win_x;
+        self.win_y = l.win_y;
+        self.win_w = l.win_w;
+        self.win_h = l.win_h;
+        self.normal_rect = (l.win_x, l.win_y, l.win_w, l.win_h);
         self.maximized = false;
         self.fullscreen = false;
         self.pre_fullscreen_max = false;
         self.last_title_click_tick = 0;
         self.last_title_click_pos = (-1, -1);
-        self.dock_y = dock_y;
-        self.btn_y = btn_y;
-        self.btn_x = btn_x;
-        self.btn_w = btn_w;
+        self.dock_y = l.dock_y;
+        self.btn_y = l.btn_y;
         self.hover_btn = -1;
+        self.hover_launch = -1;
+        self.launcher_open = false;
         self.hover_min = false;
         self.hover_max = false;
         self.hover_close = false;
@@ -543,6 +504,172 @@ impl Gui {
     #[inline]
     fn sp(&self, px: i32) -> i32 {
         fb::scale_px(px, self.scale_milli)
+    }
+
+    #[inline]
+    fn dock_scale(&self) -> i32 {
+        self.scale_milli.max(1000)
+    }
+
+    #[inline]
+    fn dsp(&self, px: i32) -> i32 {
+        fb::scale_px(px, self.dock_scale())
+    }
+
+    #[inline]
+    fn dock_cell(&self) -> i32 {
+        self.cell.max(16)
+    }
+
+    fn dock_btn_h(&self) -> i32 {
+        self.dsp(BTN_H).max(self.dock_cell() + self.dsp(8))
+    }
+
+    /// Current taskbar geometry: an Apps launcher button, plus the active app
+    /// button while a window is visible. Both are recomputed from `dock_scale`
+    /// so the bar stays legible and inside the screen at any UI scale.
+    fn dock_layout(&self) -> DockLayout {
+        let cell = self.dock_cell();
+        let mut pad = self.dsp(16);
+        let mut gap = self.dsp(8);
+        let min_pad = 2;
+        let min_gap = 2;
+        let count = if self.win_visible { 2 } else { 1 };
+        let mut total;
+        loop {
+            let w0 = 4 * cell + pad * 2;
+            let w1 = 8 * cell + pad * 2;
+            total = w0 + if count > 1 { gap + w1 } else { 0 };
+            if total <= self.w - self.dsp(8) || (pad <= min_pad && gap <= min_gap) {
+                break;
+            }
+            if pad > min_pad {
+                pad = (pad - 2).max(min_pad);
+            }
+            if gap > min_gap {
+                gap = (gap - 1).max(min_gap);
+            }
+        }
+        let mut rects = [(0, 0, 0, 0); DOCK_MAX_BUTTONS];
+        let mut x = ((self.w - total) / 2).max(self.dsp(4));
+        let y = self.btn_y;
+        let h = self.dock_btn_h();
+        rects[0] = (x, y, 4 * cell + pad * 2, h);
+        x += rects[0].2 + gap;
+        if count == 2 {
+            rects[1] = (x, y, 8 * cell + pad * 2, h);
+        }
+        DockLayout {
+            rects,
+            count,
+            pad: self.dsp(8).max(4),
+        }
+    }
+
+    fn dock_hit(&self, x: i32, y: i32) -> i32 {
+        if self.fullscreen || y < self.btn_y || y >= self.btn_y + self.dock_btn_h() {
+            return -1;
+        }
+        let l = self.dock_layout();
+        for i in 0..l.count {
+            let (rx, ry, rw, rh) = l.rects[i];
+            if x >= rx && x < rx + rw && y >= ry && y < ry + rh {
+                return i as i32;
+            }
+        }
+        -1
+    }
+
+    /// Popup launcher geometry above the taskbar. It prefers the dock scale
+    /// but shrinks (down to 90%) when the screen is too small for the panel.
+    fn launcher_layout(&self) -> LauncherLayout {
+        let mut ms = self.dock_scale().clamp(1000, 1600);
+        let mut panel_w;
+        let mut panel_h;
+        loop {
+            let ts = ((2 * ms + 500) / 1000).clamp(2, 3);
+            let tcell = 8 * ts;
+            let pad = fb::scale_px(20, ms);
+            let gap = fb::scale_px(10, ms);
+            let cmd_gap = fb::scale_px(8, ms);
+            let min_tile = 8 * tcell + fb::scale_px(20, ms);
+            let min_cmd = 8 * tcell + fb::scale_px(16, ms);
+            let grid_need = 4 * min_tile + 3 * gap + 2 * pad;
+            let cmd_need = 4 * min_cmd + 3 * cmd_gap + 2 * pad;
+            panel_w = fb::scale_px(620, ms).max(grid_need).max(cmd_need);
+            panel_h = fb::scale_px(352, ms);
+            if (panel_w <= self.w - 16 && panel_h <= self.dock_y - 8) || ms <= 600 {
+                break;
+            }
+            ms -= 50;
+        }
+        let msp = |px: i32| fb::scale_px(px, ms);
+        let ts = ((2 * ms + 500) / 1000).clamp(2, 3);
+        let tcell = 8 * ts;
+        let w = panel_w;
+        let h = panel_h;
+        let x = (self.w - w) / 2;
+        let y = (self.dock_y - msp(10) - h).max(msp(8));
+        let pad = msp(20);
+        let gap = msp(10);
+        let inner = w - pad * 2;
+        let tile_w = ((inner - gap * 3) / 4).max(8 * tcell + msp(20));
+        let tile_h = msp(86);
+        let grid_y = y + msp(64);
+        let mut app_rects = [(0, 0, 0, 0); MENU_APPS.len()];
+        for i in 0..MENU_APPS.len() {
+            let col = i % 4;
+            let row = i / 4;
+            app_rects[i] = (
+                x + pad + col as i32 * (tile_w + gap),
+                grid_y + row as i32 * (tile_h + gap),
+                tile_w,
+                tile_h,
+            );
+        }
+        let cmd_gap = msp(8);
+        let cmd_w = ((inner - cmd_gap * 3) / 4).max(8 * tcell + msp(16));
+        let cmd_y = y + msp(296);
+        let cmd_h = msp(40);
+        let mut cmd_rects = [(0, 0, 0, 0); MENU_CMDS.len()];
+        for i in 0..MENU_CMDS.len() {
+            cmd_rects[i] = (
+                x + pad + i as i32 * (cmd_w + cmd_gap),
+                cmd_y,
+                cmd_w,
+                cmd_h,
+            );
+        }
+        LauncherLayout {
+            x,
+            y,
+            w,
+            h,
+            scale: ms,
+            text_scale: ts,
+            app_rects,
+            cmd_rects,
+        }
+    }
+
+    fn launcher_hit(&self, x: i32, y: i32) -> i32 {
+        if !self.launcher_open || self.fullscreen {
+            return -1;
+        }
+        let l = self.launcher_layout();
+        for i in 0..MENU_APPS.len() {
+            let (rx, ry, rw, rh) = l.app_rects[i];
+            if x >= rx && x < rx + rw && y >= ry && y < ry + rh {
+                return i as i32;
+            }
+        }
+        for i in 0..MENU_CMDS.len() {
+            let (rx, ry, rw, rh) = l.cmd_rects[i];
+            if x >= rx && x < rx + rw && y >= ry && y < ry + rh {
+                return (MENU_APPS.len() + i) as i32;
+            }
+        }
+        -1
     }
 
     fn viewport(&self) -> (i32, i32, i32, i32) {
@@ -754,6 +881,8 @@ impl Gui {
         self.last_title_click_tick = 0;
         self.last_title_click_pos = (-1, -1);
         self.resizing = false;
+        self.launcher_open = false;
+        self.hover_launch = -1;
         self.hover_btn = -1;
         self.hover_min = false;
         self.hover_max = false;
@@ -823,18 +952,6 @@ impl Gui {
         self.show_window();
     }
 
-    fn hit_button(&self, x: i32, y: i32) -> i32 {
-        if self.fullscreen || y < self.btn_y || y >= self.btn_y + self.btn_h {
-            return -1;
-        }
-        for i in 0..BTNS.len() {
-            if x >= self.btn_x[i] && x < self.btn_x[i] + self.btn_w[i] {
-                return i as i32;
-            }
-        }
-        -1
-    }
-
     fn hit_close(&self, x: i32, y: i32) -> bool {
         if !self.win_visible {
             return false;
@@ -898,12 +1015,15 @@ impl Gui {
         if !self.fullscreen {
             self.paint_topbar(f);
             self.paint_dock(f);
+            if self.launcher_open {
+                self.paint_launcher(f);
+            }
         }
     }
 
     fn hint_rect(&self) -> (i32, i32, i32, i32) {
         let title = "No window open";
-        let sub = "Choose an app from the dock";
+        let sub = "Open Apps in the taskbar";
         let tw = title.len().max(sub.len()) as i32 * self.cell;
         let w = tw + self.sp(64);
         let h = self.cell * 2 + self.sp(52);
@@ -922,7 +1042,7 @@ impl Gui {
         f.round_rect(x, y, w, h, r, C_PANEL);
         f.round_outline(x, y, w, h, r, self.outline_t.max(1), C_PANEL_BORDER);
         let title = "No window open";
-        let sub = "Choose an app from the dock";
+        let sub = "Open Apps in the taskbar";
         let tx = x + (w - title.len() as i32 * self.cell) / 2;
         let ty = y + self.sp(16);
         f.text(tx, ty, title, 0xDCE6F5);
@@ -1020,75 +1140,154 @@ impl Gui {
     }
 
     fn paint_dock(&self, f: &mut Frame) {
-        let pad = self.sp(8).max(4);
-        let n = BTNS.len();
-        let x0 = (self.btn_x[0] - pad).max(self.sp(2));
-        let x1 = (self.btn_x[n - 1] + self.btn_w[n - 1] + pad).min(self.w - self.sp(2));
+        let l = self.dock_layout();
+        if l.count == 0 {
+            return;
+        }
+        let pad = l.pad;
+        let btn_h = self.dock_btn_h();
+        let r0 = l.rects[0];
+        let rn = l.rects[l.count - 1];
+        let x0 = (r0.0 - pad).max(self.dsp(2));
+        let x1 = (rn.0 + rn.2 + pad).min(self.w - self.dsp(2));
         let y = self.btn_y - pad;
-        let h = self.btn_h + pad * 2;
-        let r = self.sp(18).min(h / 2).max(6);
-        f.round_rect(x0 + self.sp(1), y + self.sp(3), x1 - x0, h, r, C_SHADOW);
+        let h = btn_h + pad * 2;
+        let r = self.dsp(18).min(h / 2).max(6);
+        f.round_rect(x0 + self.dsp(1), y + self.dsp(3), x1 - x0, h, r, C_SHADOW);
         f.round_rect(x0, y, x1 - x0, h, r, C_DOCK);
         f.round_outline(x0, y, x1 - x0, h, r, self.outline_t.max(1), C_PANEL_BORDER);
-        for i in 0..n {
-            self.draw_button(f, i);
+        for i in 0..l.count {
+            self.draw_dock_button(f, i);
         }
     }
 
-    fn button_style(&self, idx: usize) -> (u32, u32, u32) {
-        let b = &BTNS[idx];
+    fn dock_button_style(&self, idx: usize) -> (u32, u32, u32) {
         let hovered = self.hover_btn == idx as i32;
-        let active = self.win_visible
-            && matches!(b.action, BtnAction::App(a) if a == self.active_app);
-        match b.kind {
-            2 => {
+        if idx == 0 {
+            if hovered {
+                (C_BTN_ACCENT_HOVER, C_BTN_ACCENT_BORDER, 0xFFFFFF)
+            } else {
+                (C_BTN_ACCENT, C_BTN_ACCENT_BORDER, 0xFFFFFF)
+            }
+        } else if hovered {
+            (C_BTN_ACCENT_HOVER, 0xD6ECFF, 0xFFFFFF)
+        } else {
+            (C_BTN_ACCENT, C_BTN_ACCENT_BORDER, 0xFFFFFF)
+        }
+    }
+
+    fn draw_dock_button(&self, f: &mut Frame, idx: usize) {
+        let l = self.dock_layout();
+        if idx >= l.count {
+            return;
+        }
+        let (x, y, w, h) = l.rects[idx];
+        let (label, color) = if idx == 0 {
+            ("Apps", C_ACCENT)
+        } else {
+            (self.active_app.label(), self.active_app.color())
+        };
+        let (fill, border, text) = self.dock_button_style(idx);
+        let r = self.dsp(11).min(h / 2).max(4);
+        f.round_rect(x, y, w, h, r, fill);
+        f.round_outline(x, y, w, h, r, self.dsp(1).max(1), border);
+        let cell = self.dock_cell();
+        let ts = (cell / 8).max(2);
+        let dot = (cell * 3 / 8).max(4);
+        let tw = label.len() as i32 * cell;
+        let side = ((w - tw) / 2).max(0);
+        let dot_x = x + (side - dot).max(0) / 2;
+        let dy = y + (h - dot) / 2;
+        f.round_rect(dot_x, dy, dot, dot, dot / 2, color);
+        let tx = x + (w - tw) / 2;
+        let ty = y + (h - cell) / 2;
+        f.text_scaled(tx, ty, label, ts, text);
+    }
+
+    /// Repaint the whole taskbar strip (wallpaper + dock) after the active app
+    /// button appears, disappears, or changes label.
+    fn repaint_dock_strip(&self, f: &mut Frame) {
+        if self.fullscreen {
+            return;
+        }
+        let top = (self.h - self.dock_h).max(0);
+        self.paint_wallpaper_rect(f, 0, top, self.w, self.h - top);
+        self.paint_dock(f);
+    }
+
+    fn paint_launcher(&self, f: &mut Frame) {
+        let l = self.launcher_layout();
+        let msp = |px: i32| fb::scale_px(px, l.scale);
+        let ts = l.text_scale;
+        let tcell = 8 * ts;
+        let radius = msp(18);
+        f.round_rect(l.x + msp(2), l.y + msp(6), l.w, l.h, radius, C_SHADOW);
+        f.round_rect(l.x, l.y, l.w, l.h, radius, C_PANEL);
+        f.round_outline(l.x, l.y, l.w, l.h, radius, self.outline_t.max(1), C_PANEL_BORDER);
+
+        let pad = msp(20);
+        f.text_scaled(l.x + pad, l.y + msp(16), "Applications", ts, C_TEXT);
+        f.text_scaled(
+            l.x + l.w - pad - 6 * tcell,
+            l.y + msp(16),
+            "RustOS",
+            ts,
+            C_DIM,
+        );
+
+        for (i, app) in MENU_APPS.iter().enumerate() {
+            let (rx, ry, rw, rh) = l.app_rects[i];
+            let hovered = self.hover_launch == i as i32;
+            let active = self.win_visible && self.active_app == *app;
+            let (fill, border, txt) = if hovered {
+                (C_BTN_ACCENT_HOVER, C_BTN_ACCENT_BORDER, 0xFFFFFF)
+            } else if active {
+                (C_BTN_ACCENT, C_BTN_ACCENT_BORDER, 0xFFFFFF)
+            } else {
+                (C_BTN, C_BTN_BORDER, C_TEXT)
+            };
+            f.round_rect(rx, ry, rw, rh, msp(12), fill);
+            f.round_outline(rx, ry, rw, rh, msp(12), if hovered || active { 2 } else { 1 }, border);
+            let isz = msp(30);
+            let ix = rx + (rw - isz) / 2;
+            let iy = ry + msp(10);
+            f.round_rect(ix, iy, isz, isz, msp(9), app.color());
+            let initial = &app.label()[..1];
+            f.text_scaled(
+                ix + (isz - tcell) / 2,
+                iy + (isz - tcell) / 2,
+                initial,
+                ts,
+                0x08111F,
+            );
+            let label = app.label();
+            let tw = label.len() as i32 * tcell;
+            f.text_scaled(rx + (rw - tw) / 2, ry + msp(52), label, ts, txt);
+        }
+
+        let section_y = l.y + msp(266);
+        f.text_scaled(l.x + pad, section_y, "SYSTEM", ts, C_DIM);
+        f.rect(l.x + pad + 6 * tcell + msp(10), section_y + tcell / 2, l.w - pad * 2 - 6 * tcell - msp(10), 1, C_TITLE_SEP);
+
+        for (i, &(label, _cmd, danger)) in MENU_CMDS.iter().enumerate() {
+            let (rx, ry, rw, rh) = l.cmd_rects[i];
+            let hovered = self.hover_launch == (MENU_APPS.len() + i) as i32;
+            let (fill, border, txt) = if danger {
                 if hovered {
                     (C_BTN_DANGER_HOVER, C_BTN_DANGER_HOVER_BORDER, 0xFFFFFF)
                 } else {
                     (C_BTN, C_BTN_BORDER, C_BTN_DANGER_TEXT)
                 }
-            }
-            1 => {
-                if active {
-                    if hovered {
-                        (C_BTN_ACCENT_HOVER, 0xD6ECFF, 0xFFFFFF)
-                    } else {
-                        (C_BTN_ACCENT, C_BTN_ACCENT_BORDER, 0xFFFFFF)
-                    }
-                } else if hovered {
-                    (C_BTN_HOVER, C_BTN_HOVER_BORDER, 0xFFFFFF)
-                } else {
-                    (C_BTN, C_BTN_BORDER, C_TEXT)
-                }
-            }
-            _ => {
-                if hovered {
-                    (C_BTN_HOVER, C_BTN_HOVER_BORDER, 0xFFFFFF)
-                } else {
-                    (C_BTN, C_BTN_BORDER, C_TEXT)
-                }
-            }
+            } else if hovered {
+                (C_BTN_HOVER, C_BTN_HOVER_BORDER, 0xFFFFFF)
+            } else {
+                (C_BTN, C_BTN_BORDER, C_TEXT)
+            };
+            f.round_rect(rx, ry, rw, rh, msp(10), fill);
+            f.round_outline(rx, ry, rw, rh, msp(10), if hovered { 2 } else { 1 }, border);
+            let tw = label.len() as i32 * tcell;
+            f.text_scaled(rx + (rw - tw) / 2, ry + (rh - tcell) / 2, label, ts, txt);
         }
-    }
-
-    fn draw_button(&self, f: &mut Frame, idx: usize) {
-        let b = &BTNS[idx];
-        let (fill, border, text) = self.button_style(idx);
-        let x = self.btn_x[idx];
-        let y = self.btn_y;
-        let w = self.btn_w[idx];
-        let r = self.sp(11).min(self.btn_h / 2).max(4);
-        f.round_rect(x, y, w, self.btn_h, r, fill);
-        f.round_outline(x, y, w, self.btn_h, r, self.outline_t.max(1), border);
-        let dot = (self.cell * 3 / 8).max(4);
-        let tw = b.label.len() as i32 * self.cell;
-        let side = ((w - tw) / 2).max(0);
-        let dot_x = x + (side - dot).max(0) / 2;
-        let dy = y + (self.btn_h - dot) / 2;
-        f.round_rect(dot_x, dy, dot, dot, dot / 2, b.color);
-        let tx = x + (w - tw) / 2;
-        let ty = y + (self.btn_h - self.cell) / 2;
-        f.text(tx, ty, b.label, text);
     }
 
     fn prepare_app(&self) {
@@ -1201,6 +1400,11 @@ impl Gui {
         let (ax, ay, dw, dh) = self.app_rect();
         let mut f = fb::frame();
         apps::present_fit(&mut f, ax, ay, dw, dh);
+        // Live apps (Clock, Monitor, Snake) present straight into the window
+        // area; keep the launcher popup above them while it is open.
+        if self.launcher_open && !self.fullscreen {
+            self.paint_launcher(&mut f);
+        }
     }
 
     /// Show "Saving...", encode the BMP to the chosen RSFS path, then redraw
@@ -1230,7 +1434,6 @@ impl Gui {
         self.hover_max = false;
         self.hover_close = false;
         self.prepare_app();
-        let active_idx = app_button_index(self.active_app);
         let (hx, hy, hw, hh) = self.hint_rect();
         let mut f = fb::frame();
         // Clear the desktop hint card (if it was visible) before painting.
@@ -1242,9 +1445,7 @@ impl Gui {
             hh + self.sp(5),
         );
         self.paint_window(&mut f);
-        if let Some(i) = active_idx {
-            self.draw_button(&mut f, i);
-        }
+        self.repaint_dock_strip(&mut f);
     }
 
     /// Fill the window area with wallpaper and show the desktop hint, without
@@ -1253,7 +1454,6 @@ impl Gui {
         if self.fullscreen {
             self.exit_fullscreen();
         }
-        let active_idx = app_button_index(self.active_app);
         self.win_visible = false;
         self.hover_min = false;
         self.hover_max = false;
@@ -1270,9 +1470,7 @@ impl Gui {
         f.console_visible(false);
         self.paint_wallpaper_rect(&mut f, x, y, w, h);
         self.paint_hint(&mut f);
-        if let Some(i) = active_idx {
-            self.draw_button(&mut f, i);
-        }
+        self.repaint_dock_strip(&mut f);
     }
 
     /// Switch the active app while the window stays visible: overwrite only
@@ -1282,8 +1480,6 @@ impl Gui {
             return;
         }
         let ticks = TICKS.load(Ordering::Relaxed);
-        let old_idx = app_button_index(self.active_app);
-        let new_idx = app_button_index(app);
         self.active_app = app;
         apps::paint_release(&mut self.paint);
         match app {
@@ -1297,14 +1493,39 @@ impl Gui {
         let mut f = fb::frame();
         self.paint_content(&mut f);
         self.paint_title(&mut f, true);
-        if let Some(i) = old_idx {
-            self.draw_button(&mut f, i);
-        }
-        if let Some(i) = new_idx {
-            if Some(i) != old_idx {
-                self.draw_button(&mut f, i);
+        self.repaint_dock_strip(&mut f);
+    }
+
+    /// Close the launcher popup and show the chosen app.
+    fn launch_from_menu(&mut self, app: AppKind) {
+        self.launcher_open = false;
+        self.hover_launch = -1;
+        self.hover_btn = -1;
+        if self.win_visible {
+            if self.active_app != app {
+                self.switch_to(app);
             }
+        } else {
+            self.active_app = app;
+            self.show_window();
         }
+        self.repaint_all();
+    }
+
+    /// Close the launcher popup, ensure the Terminal is visible, and run a
+    /// system command from the launcher footer.
+    fn command_from_menu(&mut self, cmd: &'static str, shell: &mut Shell) {
+        self.launcher_open = false;
+        self.hover_launch = -1;
+        self.hover_btn = -1;
+        if !self.win_visible {
+            self.active_app = AppKind::Terminal;
+            self.show_window();
+        } else if self.active_app != AppKind::Terminal {
+            self.switch_to(AppKind::Terminal);
+        }
+        self.repaint_all();
+        shell.submit(cmd);
     }
 
     /// Clear the part of the old window box that is not covered by the new
@@ -1372,11 +1593,17 @@ impl Gui {
         if self.dragging {
             return;
         }
-        let new_btn = self.hit_button(x, y);
-        let new_min = self.win_visible && Self::hit_rect(x, y, self.min_rect());
-        let new_max = self.win_visible && Self::hit_rect(x, y, self.max_rect());
-        let new_close = self.hit_close(x, y);
+        let new_btn = self.dock_hit(x, y);
+        let new_launch = self.launcher_hit(x, y);
+        let new_min = !self.launcher_open
+            && self.win_visible
+            && Self::hit_rect(x, y, self.min_rect());
+        let new_max = !self.launcher_open
+            && self.win_visible
+            && Self::hit_rect(x, y, self.max_rect());
+        let new_close = !self.launcher_open && self.hit_close(x, y);
         if new_btn == self.hover_btn
+            && new_launch == self.hover_launch
             && new_min == self.hover_min
             && new_max == self.hover_max
             && new_close == self.hover_close
@@ -1384,20 +1611,27 @@ impl Gui {
             return;
         }
         let old_btn = self.hover_btn;
+        let old_launch = self.hover_launch;
         let ctrl_changed = new_min != self.hover_min
             || new_max != self.hover_max
             || new_close != self.hover_close;
         self.hover_btn = new_btn;
+        self.hover_launch = new_launch;
         self.hover_min = new_min;
         self.hover_max = new_max;
         self.hover_close = new_close;
 
         let mut f = fb::frame();
-        if old_btn >= 0 && old_btn != new_btn {
-            self.draw_button(&mut f, old_btn as usize);
+        if old_btn != new_btn {
+            if old_btn >= 0 {
+                self.draw_dock_button(&mut f, old_btn as usize);
+            }
+            if new_btn >= 0 {
+                self.draw_dock_button(&mut f, new_btn as usize);
+            }
         }
-        if new_btn >= 0 && new_btn != old_btn {
-            self.draw_button(&mut f, new_btn as usize);
+        if old_launch != new_launch && self.launcher_open {
+            self.paint_launcher(&mut f);
         }
         if ctrl_changed && self.win_visible {
             self.draw_window_controls(&mut f);
@@ -1405,6 +1639,26 @@ impl Gui {
     }
 
     fn on_press(&mut self, x: i32, y: i32, shell: &mut Shell) {
+        if self.launcher_open {
+            let hit = self.launcher_hit(x, y);
+            if hit >= 0 {
+                let idx = hit as usize;
+                if idx < MENU_APPS.len() {
+                    self.launch_from_menu(MENU_APPS[idx]);
+                } else {
+                    let cmd = MENU_CMDS[idx - MENU_APPS.len()].1;
+                    self.command_from_menu(cmd, shell);
+                }
+                return;
+            }
+            // Clicking outside (including the Apps button) or on panel chrome
+            // closes the launcher and consumes the click.
+            self.launcher_open = false;
+            self.hover_launch = -1;
+            self.hover_btn = -1;
+            self.repaint_all();
+            return;
+        }
         if self.hit_close(x, y) {
             self.hide_window();
             return;
@@ -1431,28 +1685,19 @@ impl Gui {
             return;
         }
 
-        let btn = self.hit_button(x, y);
-        if btn >= 0 {
-            match BTNS[btn as usize].action {
-                BtnAction::App(app) => {
-                    if self.win_visible && self.active_app == app {
-                        self.hide_window();
-                    } else if self.win_visible {
-                        self.switch_to(app);
-                    } else {
-                        self.active_app = app;
-                        self.show_window();
-                    }
-                }
-                BtnAction::Command(cmd) => {
-                    if !self.win_visible {
-                        self.active_app = AppKind::Terminal;
-                        self.show_window();
-                    } else if self.active_app != AppKind::Terminal {
-                        self.switch_to(AppKind::Terminal);
-                    }
-                    shell.submit(cmd);
-                }
+        let dock = self.dock_hit(x, y);
+        if dock == 0 {
+            if !self.fullscreen {
+                self.launcher_open = true;
+                self.hover_launch = -1;
+                self.hover_btn = 0;
+                self.repaint_all();
+            }
+            return;
+        }
+        if dock == 1 {
+            if self.win_visible {
+                self.hide_window();
             }
             return;
         }
@@ -1831,6 +2076,15 @@ pub fn run(shell: &mut Shell) -> ! {
         // Keyboard: Snake consumes keys while it is the visible app; every
         // other key goes to the shared shell line editor.
         while let Some(c) = keyboard::pop() {
+            if gui.launcher_open {
+                if c == 27 || c == b'\n' || c == b'\r' {
+                    gui.launcher_open = false;
+                    gui.hover_launch = -1;
+                    gui.hover_btn = -1;
+                    gui.repaint_all();
+                }
+                continue;
+            }
             if gui.win_visible && gui.active_app == AppKind::Terminal && c == keyboard::KEY_COPY {
                 fb::terminal_copy_selection();
             } else if gui.win_visible && gui.active_app == AppKind::Terminal && c == keyboard::KEY_PASTE {

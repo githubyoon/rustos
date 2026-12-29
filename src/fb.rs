@@ -29,8 +29,8 @@ pub const BASE_W: usize = 1280;
 pub const BASE_H: usize = 800;
 const MAX_FONT_SCALE: usize = 12;
 const MAX_CURSOR_SCALE: usize = 6;
-/// Sum of label character counts across all 11 dock buttons in `gui.rs`.
-const DOCK_LABEL_CHARS: usize = 66;
+/// Width budget for the compact dock: Apps launcher plus the active app.
+const DOCK_LABEL_CHARS: usize = 12;
 /// Manual UI scale override in per-mille (0 = automatic based on resolution).
 static SCALE_OVERRIDE: AtomicI32 = AtomicI32::new(0);
 static RELAYOUT_PENDING: AtomicBool = AtomicBool::new(false);
@@ -90,7 +90,7 @@ fn font_scale_for(width: usize, height: usize) -> usize {
     let ui = if ov != 0 { ov } else { auto_scale_milli(width, height) };
     let min_scale = if ov != 0 { 1 } else { 2 };
     let mut s = ((2 * ui + 500) / 1000).clamp(min_scale, MAX_FONT_SCALE as i32) as usize;
-    // Ensure the 11-button dock always fits with minimum padding and gaps.
+    // Ensure the compact dock always fits with minimum padding and gaps.
     while s > 1 && DOCK_LABEL_CHARS * 8 * s + 200 > width.saturating_sub(16) {
         s -= 1;
     }
@@ -542,8 +542,21 @@ impl FbConsole {
     /// copy per scanline, which is much faster than per-pixel volatile stores
     /// (especially under QEMU TCG).
     fn draw_glyph_at(&mut self, x: usize, y: usize, ch: char, fg: u32, bg: Option<u32>) {
-        let glyph = font8x8::BASIC_FONTS.get(ch).unwrap_or([0u8; 8]);
         let step = self.scale;
+        self.draw_glyph_scaled(x, y, ch, fg, bg, step);
+    }
+
+    /// Draw one glyph using an explicit integer scale (1 = 8x8, 2 = 16x16, ...).
+    fn draw_glyph_scaled(
+        &mut self,
+        x: usize,
+        y: usize,
+        ch: char,
+        fg: u32,
+        bg: Option<u32>,
+        step: usize,
+    ) {
+        let glyph = font8x8::BASIC_FONTS.get(ch).unwrap_or([0u8; 8]);
         if x >= self.width || y >= self.height {
             return;
         }
@@ -1729,6 +1742,23 @@ impl Frame {
                     );
                 }
                 px += step;
+            }
+        }
+    }
+
+    /// Draw a string at an explicit integer glyph scale (1 = 8px cells,
+    /// 2 = 16px cells, ...), independent of the console font scale.
+    pub fn text_scaled(&mut self, x: i32, y: i32, s: &str, scale: i32, rgb: u32) {
+        if let Some(c) = self.console() {
+            let fg = c.encode(rgb);
+            let step = scale.max(1) as usize;
+            let step_px = (8 * step) as i32;
+            let mut px = x;
+            for ch in s.chars() {
+                if px + step_px > 0 && (px as usize) < c.width {
+                    c.draw_glyph_scaled(px.max(0) as usize, y.max(0) as usize, ch, fg, None, step);
+                }
+                px += step_px;
             }
         }
     }

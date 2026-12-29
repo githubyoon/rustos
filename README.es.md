@@ -45,7 +45,7 @@ UEFI (OVMF / firmware real) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/m
   `x86_64-unknown-uefi` y el crate `uefi`. No se necesita un cargador de arranque en
   ensamblador ni un script de enlazador independientes.
 - **Escritorio GUI**: un escritorio personalizado dibujado directamente sobre un
-  framebuffer de 1280x800 por defecto (la disposición de ventanas, dock y aplicaciones se
+  framebuffer de 1280x800 por defecto (la disposición de ventanas, barra de tareas y aplicaciones se
   recalcula al cambiar la resolución en tiempo de ejecución, y los lienzos de las
   aplicaciones se escalan automáticamente en pantallas pequeñas). Usa un tema oscuro moderno
   «midnight glass» con esquinas redondeadas, sombras suaves y colores de acento por
@@ -58,16 +58,17 @@ UEFI (OVMF / firmware real) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/m
     suave, icono de título del color de cada aplicación y botones redondeados de barra de
     título con resaltado al pasar el ratón, con una sola aplicación activa a la vez. Arrastrar
     la barra de título mueve la ventana conservando el estado de la aplicación y el texto de
-    desplazamiento; `X` la cierra y el botón del dock la reabre. Volver a pulsar el botón
-    activo del dock oculta la ventana y muestra una discreta tarjeta de ayuda que señala al
-    dock. Los botones de la barra de título la minimizan o maximizan/restauran; arrastre la
+    desplazamiento; `X` la cierra y el lanzador `Apps` de la barra de tareas la reabre.
+    Volver a pulsar el botón de la aplicación activa en la barra de tareas oculta la ventana
+    y muestra una discreta tarjeta de ayuda que señala el botón `Apps`. Los botones de la
+    barra de título la minimizan o maximizan/restauran; arrastre la
     esquina inferior derecha para cambiar su tamaño. Hacer doble clic en la barra de título, o
     arrastrarla hacia arriba hasta que el puntero llegue al borde superior de la pantalla,
-    alterna la pantalla completa: se ocultan la barra superior y el dock, la ventana ocupa
+    alterna la pantalla completa: se ocultan la barra superior y la barra de tareas, la ventana ocupa
     toda la pantalla y la barra de título permanece visible para hacer doble clic o usar el
     botón maximizar/restaurar y salir; al salir se restauran la geometría normal o maximizada
     anterior.
-  - Aplicaciones integradas (se cambian pulsando los botones del dock):
+  - Aplicaciones integradas (se abren o cambian desde el lanzador `Apps` de la barra de tareas):
     - `Terminal`: viewport de consola de texto (72x32 caracteres por defecto) y shell. Use la rueda del ratón o Page Up/Down para recorrer hasta 512 líneas del historial.
       Arrastre sobre el texto para seleccionarlo; `Ctrl+Shift+C` lo copia al portapapeles interno de RustOS y `Ctrl+Shift+V` lo pega en el shell.
     - `Files`: gestor gráfico de archivos RSFS. Muestra la ruta de la carpeta actual, una
@@ -102,11 +103,16 @@ UEFI (OVMF / firmware real) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/m
       `About` muestra detalles de cuenta/sesión y ofrece `Open Terminal`, `Reset wallpaper`,
       `Reset scale`, `Reboot` y `Shutdown`. Los cambios se guardan en `/config/<user>` y se
       aplican de inmediato.
-  - Dock inferior: dock flotante de esquinas redondeadas con once botones (`Terminal`, `Files`,
-    `Paint`, `Clock`, `Monitor`, `Snake`, `Settings`, `Help`, `Clear`, `Reboot`, `Shutdown`),
-    puntos de color por aplicación y resaltado al pasar el ratón/pulsar (el botón de la
-    aplicación activa permanece iluminado). Los botones de comando (`Help`/`Clear`/`Reboot`/`Shutdown`)
-    cambian al terminal y ejecutan comandos del shell; reabren la ventana aunque esté cerrada.
+  - Barra de tareas inferior: barra flotante de esquinas redondeadas con solo dos botones
+    dinámicos: el botón lanzador `Apps` y, mientras haya una ventana visible, el botón de la
+    aplicación activa (con su punto de color, resaltado al pasar el ratón/pulsar y estado
+    activo iluminado). `Apps` abre el panel «Applications» con una cuadrícula de las siete
+    aplicaciones (`Terminal`, `Files`, `Paint`, `Clock`, `Monitor`, `Snake`, `Settings`) y una
+    fila `SYSTEM` con `Help`, `Clear`, `Reboot` y `Shutdown`; pulsar `Esc` o hacer clic fuera
+    lo cierra. Los comandos del sistema cambian al terminal y ejecutan el comando del shell,
+    reabriendo la ventana aunque esté cerrada. La barra de tareas queda fijada abajo y mantiene
+    al menos el 100 % de escala con etiquetas de 16 px sea cual sea la escala de la interfaz,
+    por lo que sigue siendo legible y pulsable incluso con `scale 50`.
   - Los marcos de las aplicaciones se renderizan en un búfer fuera de pantalla de 1080x500 y
     se vuelcan de una vez; al arrastrar se copian los píxeles existentes, así que las
     actualizaciones no parpadean. En VMware SVGA solo se envía el cuadro delimitador de los
@@ -158,7 +164,7 @@ UEFI (OVMF / firmware real) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/m
     `save` se pregunta primero `Overwrite? [y/N]`.
 - **Cambio de resolución**: se cambia en tiempo de ejecución con `res WxH` del shell (alias
   `resolution`) conservando el estado de las aplicaciones, redibujando la disposición de
-  ventanas/dock/terminal y escalando el lienzo de Paint y las vistas de las aplicaciones.
+  ventanas/barra de tareas/terminal y escalando el lienzo de Paint y las vistas de las aplicaciones.
   - `res` (sin argumentos): muestra la resolución actual, el backend y los modos
     disponibles.
   - **34 presets**: 640x480, 720x480, 720x576, 800x600, 832x624, 960x540, 960x640,
@@ -189,13 +195,16 @@ UEFI (OVMF / firmware real) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/m
     después se vuelven a poner el GDT/IDT/segmentos del kernel. Como el `SetMode` del
     firmware puede alterar PIC/PIT/APIC, los temporizadores/IRQ se reconfiguran tras la
     llamada.
-  - En resoluciones pequeñas (640x480, 800x600, etc.) los botones del dock y los glifos se
-    escalan a 1x, y en resoluciones mayores que 1280x800 la ventana, la barra superior, el
-    dock, la fuente de mapa de bits, el cursor y el lienzo fijo de 1080x500 se amplían
-    proporcionalmente según `min(w / 1280, h / 800)` con un mínimo del 100% (con mapeo
-    inverso de coordenadas del ratón y escala entera de fuente/cursor limitada para que el
-    dock siempre quepa), de modo que Files/Paint/Clock/Monitor/Snake siguen siendo usables de
-    640x480 a 4K/5K.
+  - En resoluciones pequeñas (640x480, 800x600, etc.) los glifos se reducen, y en
+    resoluciones mayores que 1280x800 la ventana, la barra superior, la barra de tareas, la
+    fuente de mapa de bits, el cursor y el lienzo fijo de 1080x500 se amplían proporcionalmente
+    según `min(w / 1280, h / 800)` con un mínimo del 100% (con mapeo inverso de coordenadas
+    del ratón y escala entera de fuente/cursor limitada para que la barra de tareas siempre
+    quepa), de modo que Files/Paint/Clock/Monitor/Snake siguen siendo usables de 640x480 a
+    4K/5K. La propia barra de tareas nunca baja del 100% y usa etiquetas de al menos 16 px,
+    así que reducir la escala de la interfaz (incluido `scale 50`) no puede sacarla de la
+    pantalla ni volverla difícil de pulsar; el panel Applications también se reduce para caber
+    en pantallas pequeñas.
   - **Comando de escala de interfaz**: `scale` muestra la escala efectiva (automática o
     manual), la resolución y los multiplicadores de fuente/cursor; `scale 150`, `scale 1.5`
     o `scale 200%` fija una escala manual en el rango 50–400% (0.5–4.0), y `scale auto`
@@ -430,7 +439,7 @@ src/display.rs        # resolution presets/parser, VBE/SVGA/GOP backend selectio
 src/svga.rs           # VMware SVGA II PCI register/FIFO driver, SVGA_CMD_UPDATE presentation
 src/gop.rs            # UEFI GOP runtime SetMode (keeps Boot Services, swaps firmware tables/segments)
 src/fb.rs             # framebuffer text console (char grid, RGBX/BGRX, scrollback/selection) + GUI drawing/scaled blit + cursor, scale override, clipboard
-src/gui.rs            # desktop (status bar/shared window/dock), first-boot account wizard, app switching, click/drag/hover/resize/fullscreen event loop
+src/gui.rs            # desktop (status bar/shared window/Apps taskbar), first-boot account wizard, app switching, click/drag/hover/resize/fullscreen event loop
 src/apps.rs           # built-in apps: Paint, Clock, System Monitor, Snake + shared drawing helpers
 src/settings_app.rs   # Settings control center (Appearance/Display/Aliases/About), wallpapers, resolution, scale, alias editing
 src/files_app.rs      # built-in Files app: RSFS folder browsing/rename/copy/move/delete

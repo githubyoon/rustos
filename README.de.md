@@ -43,7 +43,7 @@ UEFI (OVMF / real firmware) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/m
   `BOOTX64.EFI`-Image gebaut. Kein separater Bootloader in Assembler und kein Linkerskript
   erforderlich.
 - **GUI-Desktop**: ein eigener Desktop, standardmäßig direkt in einen 1280x800-Framebuffer
-  gezeichnet (Fenster-, Dock- und App-Layout werden bei Laufzeit-Auflösungswechseln neu
+  gezeichnet (Fenster-, Taskleisten- und App-Layout werden bei Laufzeit-Auflösungswechseln neu
   berechnet, App-Canvases werden auf kleinen Bildschirmen automatisch herunterskaliert). Er
   verwendet ein modernes dunkles „Midnight Glass“-Theme mit abgerundeten Ecken, weichen
   Schatten und app-spezifischen Akzentfarben; integrierte Apps und der Konto-Assistent beim
@@ -55,16 +55,17 @@ UEFI (OVMF / real firmware) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/m
   - Gemeinsames Fenster-Chrome: abgerundeter Midnight-Glass-Rahmen mit weichem Schatten,
     app-farbigem Titelsymbol und abgerundeten Titelleistenschaltflächen mit Hover-Hervorhebung,
     jeweils nur eine aktive App. Ziehen der Titelleiste verschiebt das Fenster unter
-    Beibehaltung von App-Zustand und Scrollback-Text; `X` schließt es und die Dock-Schaltfläche
-    öffnet es wieder. Erneutes Klicken auf die aktive Dock-Schaltfläche blendet das Fenster aus
-    und zeigt eine dezente Hinweiskarte auf das Dock. Die Titelleistenschaltflächen minimieren
+    Beibehaltung von App-Zustand und Scrollback-Text; `X` schließt es und der `Apps`-Launcher
+    in der Taskleiste öffnet es wieder. Erneutes Klicken auf die Schaltfläche der aktiven App
+    in der Taskleiste blendet das Fenster aus und zeigt eine dezente Hinweiskarte, die auf die
+    `Apps`-Schaltfläche weist. Die Titelleistenschaltflächen minimieren
     oder maximieren/wiederherstellen das Fenster; ziehen Sie die rechte untere Ecke, um seine
     Größe zu ändern. Doppelklicken auf die Titelleiste oder Ziehen nach oben, bis der Zeiger
-    den oberen Bildschirmrand erreicht, schaltet den Vollbildmodus um: obere Leiste und Dock
+    den oberen Bildschirmrand erreicht, schaltet den Vollbildmodus um: obere Leiste und Taskleiste
     werden ausgeblendet, das Fenster füllt den Bildschirm und die Titelleiste bleibt sichtbar,
     um per Doppelklick oder Maximieren/Wiederherstellen-Schaltfläche zu beenden; beim Verlassen
     wird die vorherige normale oder maximierte Geometrie wiederhergestellt.
-  - Integrierte Apps (Wechsel per Klick auf Dock-Schaltflächen):
+  - Integrierte Apps (Öffnen und Wechsel über den `Apps`-Launcher in der Taskleiste):
     - `Terminal`: Textkonsolen-Viewport (standardmäßig 72x32 Zeichen) und Shell. Mausrad oder Bild auf/ab blättert bis zu 512 Zeilen Verlauf durch.
       Ziehen Sie über den Text, um ihn auszuwählen; `Ctrl+Shift+C` kopiert in die interne RustOS-Zwischenablage und `Ctrl+Shift+V` fügt ihn in die Shell ein.
     - `Files`: grafischer RSFS-Dateimanager. Zeigt den Pfad des aktuellen Ordners, eine Liste
@@ -100,12 +101,16 @@ UEFI (OVMF / real firmware) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/m
       `About` zeigt Konto-/Sitzungsdetails und bietet `Open Terminal`, `Reset wallpaper`,
       `Reset scale`, `Reboot` und `Shutdown`. Änderungen werden unter `/config/<user>`
       gespeichert und sofort angewendet.
-  - Unteres Dock: schwebendes, abgerundetes Dock mit elf Schaltflächen (`Terminal`, `Files`,
-    `Paint`, `Clock`, `Monitor`, `Snake`, `Settings`, `Help`, `Clear`, `Reboot`, `Shutdown`),
-    app-farbigen Punkten und Hover-/Klick-Hervorhebung (die Schaltfläche der aktiven App
-    bleibt beleuchtet). Befehls-Schaltflächen (`Help`/`Clear`/`Reboot`/`Shutdown`) wechseln
-    zum Terminal und führen Shell-Befehle aus; sie öffnen das Fenster auch dann wieder, wenn
-    es geschlossen ist.
+  - Untere Taskleiste: schwebende, abgerundete Taskleiste mit nur zwei dynamischen
+    Schaltflächen — dem `Apps`-Launcher und, solange ein Fenster sichtbar ist, der Schaltfläche
+    der aktiven App (mit Akzentfarbpunkt, Hover-/Klick-Hervorhebung und beleuchtetem
+    Aktivzustand). `Apps` öffnet das Panel „Applications“ mit einem Raster der sieben Apps
+    (`Terminal`, `Files`, `Paint`, `Clock`, `Monitor`, `Snake`, `Settings`) und einer
+    `SYSTEM`-Zeile für `Help`, `Clear`, `Reboot` und `Shutdown`; `Esc` oder ein Klick außerhalb
+    schließt es. Systembefehle wechseln zum Terminal und führen den Shell-Befehl aus; sie öffnen
+    das Fenster auch dann wieder, wenn es geschlossen ist. Die Taskleiste ist am unteren Rand
+    fixiert und behält unabhängig von der UI-Skalierung mindestens 100 % Skalierung sowie
+    16-px-Beschriftungen, sodass sie selbst bei `scale 50` lesbar und anklickbar bleibt.
   - App-Frames werden in einen Offscreen-Puffer (1080x500) gerendert und auf einmal
     geblittet; beim Ziehen werden vorhandene Pixel kopiert, sodass Aktualisierungen nicht
     flackern. Unter VMware SVGA wird nur das umschließende Rechteck geänderter Pixel per
@@ -157,7 +162,7 @@ UEFI (OVMF / real firmware) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/m
     Nachfahren). Beim Überschreiben einer bestehenden Datei mit `save` wird zuerst
     `Overwrite? [y/N]` gefragt.
 - **Auflösungswechsel**: zur Laufzeit mit Shell-`res WxH` (Alias `resolution`), wobei der
-  App-Zustand erhalten bleibt, Fenster-/Dock-/Terminal-Layout neu gezeichnet und
+  App-Zustand erhalten bleibt, Fenster-/Taskleisten-/Terminal-Layout neu gezeichnet und
   Paint-Canvas sowie App-Ansichten skaliert werden.
   - `res` (ohne Argument): zeigt aktuelle Auflösung, Backend und verfügbare Modi.
   - **34 Voreinstellungen**: 640x480, 720x480, 720x576, 800x600, 832x624, 960x540, 960x640,
@@ -188,12 +193,16 @@ UEFI (OVMF / real firmware) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/m
     GDTR/IDTR und Segmentselektoren der Firmware wiederhergestellt und danach GDT/IDT/
     Segmente des Kernels zurückgesetzt. Da Firmware-`SetMode` PIC/PIT/APIC stören kann,
     werden Timer/IRQs nach dem Aufruf neu scharfgeschaltet.
-  - Bei kleinen Auflösungen (640x480, 800x600 usw.) werden Dock-Schaltflächen und Glyphen auf
-    1x verkleinert, und über 1280x800 werden Fenster, obere Leiste, Dock, Bitmap-Schrift,
-    Mauszeiger und die feste 1080x500-App-Leinwand proportional nach `min(w / 1280, h / 800)`
-    mit einer Untergrenze von 100 % vergrößert (mit inverser Mauskoordinatenabbildung und
-    ganzzahliger Schrift-/Zeigerskalierung, begrenzt auf die Dock-Breite), sodass Files/Paint/
-    Clock/Monitor/Snake von 640x480 bis 4K/5K nutzbar bleiben.
+  - Bei kleinen Auflösungen (640x480, 800x600 usw.) werden Glyphen verkleinert, und über
+    1280x800 werden Fenster, obere Leiste, Taskleiste, Bitmap-Schrift, Mauszeiger und die feste
+    1080x500-App-Leinwand proportional nach `min(w / 1280, h / 800)` mit einer Untergrenze von
+    100 % vergrößert (mit inverser Mauskoordinatenabbildung und ganzzahliger Schrift-/
+    Zeigerskalierung, begrenzt auf die Taskleistenbreite), sodass Files/Paint/Clock/Monitor/
+    Snake von 640x480 bis 4K/5K nutzbar bleiben. Die Taskleiste selbst schrumpft nie unter
+    100 % und verwendet mindestens 16 px große Beschriftungen; eine verringerte UI-Skalierung
+    (einschließlich `scale 50`) kann sie daher weder vom Bildschirm schieben noch unklickbar
+    machen; das Applications-Panel wird ebenfalls verkleinert, um auf kleinere Displays zu
+    passen.
   - **UI-Skalierungsbefehl**: `scale` zeigt die effektive Skalierung (automatisch oder
     manuell), die Auflösung und die Schrift-/Zeigerfaktoren; `scale 150`, `scale 1.5` oder
     `scale 200%` setzt eine manuelle Skalierung im Bereich 50–400 % (0.5–4.0), und
@@ -423,7 +432,7 @@ src/display.rs        # resolution presets/parser, VBE/SVGA/GOP backend selectio
 src/svga.rs           # VMware SVGA II PCI register/FIFO driver, SVGA_CMD_UPDATE presentation
 src/gop.rs            # UEFI GOP runtime SetMode (keeps Boot Services, swaps firmware tables/segments)
 src/fb.rs             # framebuffer text console (char grid, RGBX/BGRX, scrollback/selection) + GUI drawing/scaled blit + cursor, scale override, clipboard
-src/gui.rs            # desktop (status bar/shared window/dock), first-boot account wizard, app switching, click/drag/hover/resize/fullscreen event loop
+src/gui.rs            # desktop (status bar/shared window/Apps taskbar), first-boot account wizard, app switching, click/drag/hover/resize/fullscreen event loop
 src/apps.rs           # built-in apps: Paint, Clock, System Monitor, Snake + shared drawing helpers
 src/settings_app.rs   # Settings control center (Appearance/Display/Aliases/About), wallpapers, resolution, scale, alias editing
 src/files_app.rs      # built-in Files app: RSFS folder browsing/rename/copy/move/delete

@@ -44,7 +44,7 @@ UEFI (OVMF / real firmware) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/m
   `x86_64-unknown-uefi` target and the `uefi` crate. No separate assembly
   bootloader or linker script is required.
 - **GUI desktop**: a custom desktop drawn directly on a 1280x800 framebuffer by
-  default (window, dock, and app layout are recomputed on runtime resolution
+  default (window, taskbar, and app layout are recomputed on runtime resolution
   changes, and app canvases are automatically scaled down on small screens). It
   uses a modern "midnight glass" dark theme with rounded corners, soft shadows,
   and per-app accent colors; the built-in apps and the first-boot account wizard
@@ -55,15 +55,15 @@ UEFI (OVMF / real firmware) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/m
   - Shared window chrome: rounded midnight-glass window frame with a soft shadow,
     app-colored title icon, rounded title-bar controls with hover highlights, and
     one active app at a time. Dragging the title bar moves the window while
-    preserving app state and scrollback text; `X` closes it and the dock button
-    reopens it. Clicking the active dock button again hides the window and shows
-    a subtle hint card pointing to the dock. The title bar controls minimize and
+    preserving app state and scrollback text; `X` closes it and the Apps launcher
+    reopens it. Clicking the active app button on the taskbar again hides the window
+    and shows a subtle hint card pointing to the Apps button. The title bar controls minimize and
     maximize/restore it; drag the lower-right corner to resize. Double-clicking the
     title bar, or dragging it upward until the pointer reaches the top of the screen,
-    toggles fullscreen: the top bar and dock are hidden, the window fills the display,
+    toggles fullscreen: the top bar and taskbar are hidden, the window fills the display,
     and the title bar stays visible so a double-click (or the maximize/restore button)
     exits fullscreen; leaving fullscreen restores the prior normal or maximized geometry.
-  - Built-in apps (switch by clicking dock buttons):
+  - Built-in apps (open or switch from the Apps launcher on the taskbar):
     - `Terminal`: text console viewport (72x32 characters by default) and shell. Use the mouse wheel or Page Up/Down to scroll through up to 512 lines of terminal history.
       Drag over terminal text to select it; `Ctrl+Shift+C` copies to RustOS's internal clipboard and `Ctrl+Shift+V` pastes into the shell.
     - `Files`: graphical RSFS file manager. Shows the current folder path, a
@@ -100,12 +100,16 @@ UEFI (OVMF / real firmware) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/m
       `Open Terminal`, `Reset wallpaper`, `Reset scale`, `Reboot`, and
       `Shutdown`. Changes are saved under `/config/<user>` and applied
       immediately.
-  - Bottom dock: a floating rounded dock with eleven buttons (`Terminal`, `Files`,
-    `Paint`, `Clock`, `Monitor`, `Snake`, `Settings`, `Help`, `Clear`, `Reboot`,
-    `Shutdown`), per-app color dots, and hover/click highlights (the active app button
-    stays lit). Command
-    buttons (`Help`/`Clear`/`Reboot`/`Shutdown`) switch to the terminal and run
-    shell commands; they reopen the window even if it is closed.
+  - Bottom taskbar: a floating rounded taskbar with only two dynamic buttons: an
+    `Apps` launcher and, while a window is visible, the active app button (with a
+    per-app color dot, hover/click highlights, and a lit active state). `Apps` opens
+    the "Applications" panel with a grid of the seven apps (`Terminal`, `Files`,
+    `Paint`, `Clock`, `Monitor`, `Snake`, `Settings`) and a `SYSTEM` row for `Help`,
+    `Clear`, `Reboot`, and `Shutdown`; pressing `Esc` or clicking outside closes it.
+    System commands switch to the terminal and run the shell command, reopening the
+    window even if it is closed. The taskbar is pinned to the bottom and keeps at
+    least 100% scale with 16px labels regardless of UI scale, so it remains legible
+    and clickable even at `scale 50`.
   - App frames are rendered into an offscreen 1080x500 buffer and blitted at
     once; dragging copies existing pixels, so updates do not flicker. On VMware
     SVGA, only the bounding box of changed pixels is sent via `SVGA_CMD_UPDATE`,
@@ -157,7 +161,7 @@ UEFI (OVMF / real firmware) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/m
     descendant). Saving over an existing file with `save` asks
     `Overwrite? [y/N]` first.
 - **Resolution switching**: switch at runtime with shell `res WxH` (alias
-  `resolution`) while preserving app state, redrawing windows/dock/terminal
+  `resolution`) while preserving app state, redrawing windows/taskbar/terminal
   layout and scaling the Paint canvas and app views.
   - `res` (no argument): shows current resolution, backend, and available modes.
   - **34 presets**: 640x480, 720x480, 720x576, 800x600, 832x624, 960x540,
@@ -189,13 +193,16 @@ UEFI (OVMF / real firmware) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/m
     the firmware's original GDTR/IDTR and segment selectors are restored, and the
     kernel GDT/IDT/segments are put back afterwards. Since firmware `SetMode` can
     disturb PIC/PIT/APIC, timers/IRQs are rearmed after the call.
-  - On small resolutions (640x480, 800x600, etc.) dock buttons and glyphs are
-    scaled down 1x, and on resolutions larger than 1280x800 the window, top bar,
-    dock, bitmap font, cursor, and fixed 1080x500 app canvas scale up
-    proportionally using `min(w / 1280, h / 800)` with a 100% floor (and inverse
-    mouse coordinate mapping and integer-step font/cursor scaling, capped so the
-    dock always fits), so Files/Paint/Clock/Monitor/Snake remain crisp and usable
-    from 640x480 up to 4K/5K.
+  - On small resolutions (640x480, 800x600, etc.) glyphs are scaled down, and on
+    resolutions larger than 1280x800 the window, top bar, taskbar, bitmap font,
+    cursor, and fixed 1080x500 app canvas scale up proportionally using
+    `min(w / 1280, h / 800)` with a 100% floor (and inverse mouse coordinate
+    mapping and integer-step font/cursor scaling capped so the taskbar always
+    fits), so Files/Paint/Clock/Monitor/Snake remain crisp and usable from
+    640x480 up to 4K/5K. The taskbar itself never shrinks below 100% and uses at
+    least 16px labels, so lowering the UI scale (including `scale 50`) cannot push
+    it off-screen or make it unclickable; the Applications panel also shrinks to
+    fit smaller displays.
   - **UI scale command**: `scale` prints the effective scale (auto or manual),
     resolution, and font/cursor multipliers; `scale 150`, `scale 1.5`, or
     `scale 200%` sets a manual override in the 50–400% (0.5–4.0) range, and
@@ -430,7 +437,7 @@ src/display.rs        # resolution presets/parser, VBE/SVGA/GOP backend selectio
 src/svga.rs           # VMware SVGA II PCI register/FIFO driver, SVGA_CMD_UPDATE presentation
 src/gop.rs            # UEFI GOP runtime SetMode (keeps Boot Services, swaps firmware tables/segments)
 src/fb.rs             # framebuffer text console (char grid, RGBX/BGRX, scrollback/selection) + GUI drawing/scaled blit + cursor, scale override, clipboard
-src/gui.rs            # desktop (status bar/shared window/dock), first-boot account wizard, app switching, click/drag/hover/resize/fullscreen event loop
+src/gui.rs            # desktop (status bar/shared window/Apps taskbar), first-boot account wizard, app switching, click/drag/hover/resize/fullscreen event loop
 src/apps.rs           # built-in apps: Paint, Clock, System Monitor, Snake + shared drawing helpers
 src/settings_app.rs   # Settings control center (Appearance/Display/Aliases/About), wallpapers, resolution, scale, alias editing
 src/files_app.rs      # built-in Files app: RSFS folder browsing/rename/copy/move/delete
