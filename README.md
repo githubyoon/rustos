@@ -94,7 +94,9 @@ UEFI (OVMF / real firmware) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/m
       score, and length.
     - `Settings`: control center with four sidebar tabs. `Appearance` shows live
       wallpaper presets (`Midnight`, `Aurora`, `Sunset`, `Graphite`); `Display`
-      switches resolution and UI scale (`Auto`, `100%`, `125%`, `150%`, `200%`);
+      switches resolution (including an `Auto` button for the monitor/driver
+      preferred mode) and UI scale (`Auto`, `100%`, `125%`, `150%`, `200%`), and
+      shows detected GPU, preferred mode, and EDID monitor details;
       `Aliases` lists, adds, removes, and clears shell aliases (Enter adds from
       the input field); `About` shows account/session details and offers
       `Open Terminal`, `Reset wallpaper`, `Reset scale`, `Reboot`, and
@@ -163,14 +165,18 @@ UEFI (OVMF / real firmware) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/m
 - **Resolution switching**: switch at runtime with shell `res WxH` (alias
   `resolution`) while preserving app state, redrawing windows/taskbar/terminal
   layout and scaling the Paint canvas and app views.
-  - **Automatic boot resolution**: on startup, RustOS queries the monitor's
-    native/preferred timing via UEFI EDID (`EdidActive`, then `EdidDiscovered`),
-    falls back to the firmware's active GOP mode if EDID is absent or
-    unsupported, and uses `1280x800` only if neither fits (rounding width down
-    to a multiple of 8 on Bochs VBE). Saved manual overrides in
-    `/config/<user>/res` still apply after boot/login.
+  - **Automatic boot resolution**: on startup, RustOS scans PCI display
+    controllers (read-only) for diagnostics, ranks all UEFI GOP handles
+    (preferring handles with a supported EDID timing, connected EDID metadata,
+    primary console output, usable 32bpp mode, and larger area), extracts the
+    monitor's native timing, manufacturer ID, product code, and name descriptor
+    from `EdidActive`/`EdidDiscovered`, falls back to the firmware's active GOP
+    mode if EDID is absent or unsupported, and uses `1280x800` only if neither
+    fits (rounding width down to a multiple of 8 on Bochs VBE). Saved manual
+    overrides in `/config/<user>/res` still apply after boot/login.
   - `res` (no argument): shows current resolution, backend, manual/auto state,
-    the detected preferred mode, and available modes.
+    detected preferred mode, PCI GPU vendor/ID with GOP handle count, EDID
+    monitor metadata, and available modes.
   - `res auto` (`res reset`): clears the saved manual override and switches back
     to the monitor/driver preferred mode.
   - **34 presets**: 640x480, 720x480, 720x576, 800x600, 832x624, 960x540,

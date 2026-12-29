@@ -101,7 +101,9 @@ UEFI (OVMF / real firmware) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/m
       score, le record et la longueur.
     - `Settings` : centre de contrôle avec quatre onglets latéraux. `Appearance` affiche les
       fonds d'écran en direct (`Midnight`, `Aurora`, `Sunset`, `Graphite`) ; `Display` change
-      la résolution et l'échelle d'interface (`Auto`, `100%`, `125%`, `150%`, `200%`) ;
+      la résolution (avec un bouton `Auto` pour revenir au mode préféré du moniteur/pilote)
+      et l'échelle d'interface (`Auto`, `100%`, `125%`, `150%`, `200%`), et affiche le GPU,
+      le mode préféré et le moniteur EDID détectés ;
       `Aliases` liste, ajoute, supprime et efface les alias du shell (Entrée ajoute depuis le
       champ) ; `About` affiche les détails du compte/de la session et propose `Open Terminal`,
       `Reset wallpaper`, `Reset scale`, `Reboot` et `Shutdown`. Les changements sont
@@ -169,14 +171,18 @@ UEFI (OVMF / real firmware) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/m
   `resolution`) en conservant l'état des applications, en redessinant la disposition
   fenêtres/barre des tâches/terminal et en mettant à l'échelle le canevas Paint et les vues des
   applications.
-  - **Résolution automatique au démarrage** : au démarrage, RustOS interroge la
-    résolution native/préférée du moniteur via UEFI EDID (`EdidActive` puis
-    `EdidDiscovered`), se rabat sur le mode GOP actif du micrologiciel si
-    l'EDID est absent ou incompatible, et n'utilise `1280x800` qu'en dernier
+  - **Résolution automatique au démarrage** : au démarrage, RustOS identifie en
+    lecture seule le contrôleur PCI d'affichage, classe tous les handles UEFI GOP
+    (en priorisant un timing EDID pris en charge, la présence d'EDID, la console
+    principale, un mode 32bpp utilisable et une plus grande surface), extrait la
+    résolution native, le fabricant, le code produit et le nom depuis
+    `EdidActive`/`EdidDiscovered`, se rabat sur le mode GOP actif du micrologiciel
+    si l'EDID est absent ou incompatible, et n'utilise `1280x800` qu'en dernier
     recours (largeur arrondie au multiple de 8 inférieur sous Bochs VBE). Les
     réglages manuels enregistrés dans `/config/<user>/res` restent appliqués.
   - `res` (sans argument) : affiche la résolution courante, le backend, l'état
-    auto/manuel, le mode préféré détecté et les modes disponibles.
+    auto/manuel, le mode préféré, le GPU PCI/nombre de handles GOP, les infos
+    EDID du moniteur et les modes disponibles.
   - `res auto` (`res reset`) : efface le réglage manuel et revient au mode
     préféré du moniteur/pilote.
   - **34 préréglages** : 640x480, 720x480, 720x576, 800x600, 832x624, 960x540, 960x640,

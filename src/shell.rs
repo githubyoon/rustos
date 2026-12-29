@@ -1637,6 +1637,30 @@ fn execute_single(line: &str, history: &History) {
                 if let Some((aw, ah, src)) = crate::display::auto_mode() {
                     kprintln!("preferred mode: {}x{} ({})", aw, ah, src);
                 }
+                let diag = crate::display::diagnostics();
+                if let Some(gpu) = diag.gpu {
+                    kprintln!(
+                        "gpu: {} {:04x}:{:04x} (PCI {:02x}:{:02x}.{}, {} GOP handle{})",
+                        gpu.vendor_name(),
+                        gpu.vendor_id,
+                        gpu.device_id,
+                        gpu.bus,
+                        gpu.dev,
+                        gpu.func,
+                        diag.gop_handles,
+                        if diag.gop_handles == 1 { "" } else { "s" }
+                    );
+                }
+                if let Some(edid) = diag.edid {
+                    let name = edid.name_str().unwrap_or("unknown");
+                    if let Some(mfg) = edid.manufacturer_str() {
+                        kprintln!("monitor: {} ({} {:#06x})", name, mfg, edid.product_code);
+                    } else {
+                        kprintln!("monitor: {}", name);
+                    }
+                } else {
+                    kprintln!("monitor: EDID unavailable (using firmware GOP)");
+                }
                 kprintln!("available modes:");
                 let modes = crate::display::available_modes();
                 if modes.is_empty() {

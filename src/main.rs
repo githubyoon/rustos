@@ -278,6 +278,7 @@ fn main() -> Status {
         fb_params.base,
         (fb_params.stride * fb_params.height * 4) / 1024
     );
+    let diag = display::diagnostics();
     if let Some((aw, ah, src)) = display::auto_mode() {
         kprintln!(
             "  display     : {} (auto: {}x{}, {})",
@@ -290,6 +291,19 @@ fn main() -> Status {
         kprintln!(
             "  display     : {} runtime mode switching",
             display::backend_name()
+        );
+    }
+    if let Some(gpu) = diag.gpu {
+        kprintln!(
+            "  gpu         : {} {:04x}:{:04x} (PCI {:02x}:{:02x}.{}, {} GOP handle{})",
+            gpu.vendor_name(),
+            gpu.vendor_id,
+            gpu.device_id,
+            gpu.bus,
+            gpu.dev,
+            gpu.func,
+            diag.gop_handles,
+            if diag.gop_handles == 1 { "" } else { "s" }
         );
     }
     kprintln!("  heap        : {} KiB", allocator::HEAP_SIZE / 1024);

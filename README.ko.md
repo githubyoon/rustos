@@ -83,8 +83,9 @@ UEFI (OVMF/실제 펌웨어) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/
       게임 오버 후 Space/Enter 또는 `Restart` 버튼으로 재시작. 점수/최고점/길이 표시.
     - `Settings`: 4개 사이드바 탭이 있는 제어 센터입니다. `Appearance`에서 실시간
       월페이퍼 프리셋(`Midnight`, `Aurora`, `Sunset`, `Graphite`)을 고르고,
-      `Display`에서 해상도와 UI 배율(`Auto`, `100%`, `125%`, `150%`, `200%`)을
-      바꾸며, `Aliases`에서 셸 별명을 목록으로 보고 추가/삭제/전체 삭제할 수 있고
+      `Display`에서 해상도(모니터/드라이버 선호 모드로 돌아가는 `Auto` 버튼 포함)와
+      UI 배율(`Auto`, `100%`, `125%`, `150%`, `200%`)을 바꾸고 감지된 GPU·선호 모드·
+      EDID 모니터 정보를 표시하며, `Aliases`에서 셸 별명을 목록으로 보고 추가/삭제/전체 삭제할 수 있고
       (입력란에서 Enter로 추가), `About`에서 계정/세션 정보와 `Open Terminal`,
       `Reset wallpaper`, `Reset scale`, `Reboot`, `Shutdown` 작업을 제공합니다.
       변경 사항은 `/config/<user>`에 저장되고 즉시 적용됩니다.
@@ -140,13 +141,15 @@ UEFI (OVMF/실제 펌웨어) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/
     `save`로 이미 존재하는 파일을 덮어쓰려 하면 `Overwrite? [y/N]` 확인을 먼저 묻습니다.
 - **해상도 변경**: 셸의 `res WxH`(별칭 `resolution`)로 실행 중에 전환합니다.
   창/작업표시줄/터미널 레이아웃과 Paint 캔버스·앱 상태를 유지한 채 다시 그립니다.
-  - **부팅 기본 해상도 자동 맞춤**: 부팅 시 UEFI EDID(`EdidActive` →
-    `EdidDiscovered`)에서 모니터의 기본(선호) 해상도를 읽고, EDID가 없거나
-    지원되지 않으면 펌웨어의 현재 GOP 모드를 따르며, 둘 다 사용할 수 없을 때만
-    `1280x800`으로 폴백합니다(Bochs VBE는 폭을 8의 배수로 내림). 사용자가
-    `/config/<user>/res`에 저장한 수동 해상도 지정은 기존처럼 적용됩니다.
-  - `res`(인자 없음): 현재 해상도, 백엔드, 자동/수동 여부, 감지된 선호 모드,
-    사용 가능한 모드 목록을 표시합니다.
+  - **부팅 기본 해상도 자동 맞춤**: 부팅 시 PCI 디스플레이 컨트롤러를 읽기
+    전용으로 식별하고 모든 UEFI GOP 핸들을 점수화(지원되는 EDID 타이밍 →
+    EDID 존재 → 기본 콘솔 핸들 → 사용 가능 32bpp 모드 → 해상도 면적 순)한 뒤,
+    `EdidActive` → `EdidDiscovered`에서 모니터 기본 해상도·제조사·제품코드·이름
+    디스크립터를 읽습니다. EDID가 없거나 지원되지 않으면 펌웨어 현재 GOP 모드를
+    따르고, 둘 다 불가할 때만 `1280x800`으로 폴백합니다(Bochs VBE는 폭을 8의
+    배수로 내림). `/config/<user>/res`에 저장된 수동 해상도는 기존처럼 적용됩니다.
+  - `res`(인자 없음): 현재 해상도, 백엔드, 자동/수동 여부, 선호 모드, PCI GPU
+    벤더/ID 및 GOP 핸들 수, EDID 모니터 정보, 사용 가능한 모드 목록을 표시합니다.
   - `res auto`(`res reset`): 저장된 수동 해상도를 지우고 모니터/드라이버 선호
     모드로 되돌립니다.
   - **프리셋 34종**: 640x480, 720x480, 720x576, 800x600, 832x624, 960x540,

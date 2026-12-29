@@ -98,7 +98,9 @@ UEFI (OVMF / firmware real) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/m
       récord y longitud.
     - `Settings`: centro de control con cuatro pestañas laterales. `Appearance` muestra
       preajustes de fondo en vivo (`Midnight`, `Aurora`, `Sunset`, `Graphite`); `Display`
-      cambia resolución y escala de interfaz (`Auto`, `100%`, `125%`, `150%`, `200%`);
+      cambia resolución (con botón `Auto` para el modo preferido del monitor/controlador)
+      y escala de interfaz (`Auto`, `100%`, `125%`, `150%`, `200%`), y muestra GPU,
+      modo preferido y monitor EDID detectados;
       `Aliases` lista, añade, elimina y borra alias del shell (Enter añade desde el campo);
       `About` muestra detalles de cuenta/sesión y ofrece `Open Terminal`, `Reset wallpaper`,
       `Reset scale`, `Reboot` y `Shutdown`. Los cambios se guardan en `/config/<user>` y se
@@ -165,14 +167,17 @@ UEFI (OVMF / firmware real) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/m
 - **Cambio de resolución**: se cambia en tiempo de ejecución con `res WxH` del shell (alias
   `resolution`) conservando el estado de las aplicaciones, redibujando la disposición de
   ventanas/barra de tareas/terminal y escalando el lienzo de Paint y las vistas de las aplicaciones.
-  - **Resolución automática al arrancar**: al iniciar, RustOS consulta la
-    resolución nativa/preferida del monitor mediante UEFI EDID (`EdidActive` y
-    luego `EdidDiscovered`), recurre al modo GOP activo del firmware si no hay
-    EDID utilizable y usa `1280x800` solo si ninguno encaja (en Bochs VBE
-    redondeando el ancho hacia abajo a un múltiplo de 8). Las anulaciones
-    manuales guardadas en `/config/<user>/res` se siguen aplicando.
+  - **Resolución automática al arrancar**: al iniciar, RustOS identifica de solo
+    lectura el controlador PCI de pantalla, puntúa todos los handles UEFI GOP
+    (priorizando timing EDID compatible, metadatos EDID, consola principal, modo
+    32bpp utilizable y mayor área), lee la resolución nativa, fabricante, código
+    de producto y nombre desde `EdidActive`/`EdidDiscovered`, recurre al modo
+    GOP activo del firmware si no hay EDID utilizable y usa `1280x800` solo si
+    ninguno encaja (en Bochs VBE redondeando el ancho a múltiplo de 8). Las
+    anulaciones manuales guardadas en `/config/<user>/res` se siguen aplicando.
   - `res` (sin argumentos): muestra la resolución actual, el backend, el estado
-    automático/manual, el modo preferido detectado y los modos disponibles.
+    automático/manual, el modo preferido, GPU PCI/cantidad de handles GOP, datos
+    EDID del monitor y los modos disponibles.
   - `res auto` (`res reset`): borra el modo manual guardado y vuelve al modo
     preferido del monitor/controlador.
   - **34 presets**: 640x480, 720x480, 720x576, 800x600, 832x624, 960x540, 960x640,

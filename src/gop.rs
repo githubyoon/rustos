@@ -45,10 +45,51 @@ struct EdidDiscovered {
     edid: *const u8,
 }
 
-/// Validate a base 128-byte EDID block and extract its preferred active timing.
-/// DTD #1 (offset 54) is the monitor's preferred/native resolution per EDID
-/// 1.3+; if it holds a non-timing monitor descriptor, DTD #2..#4 are checked.
-fn parse_edid_preferred(bytes: &[u8]) -> Option<(u32, u32)> {
+/// Parsed monitor identity and preferred timing from a 128-byte EDID block.
+#[derive(Clone, Copy)]
+pub struct EdidInfo {
+    pub preferred: Option<(u32, u32)>,
+    pub source: &'static str,
+    pub manufacturer: [u8; 3],
+    pub has_manufacturer: bool,
+    pub product_code: u16,
+    pub monitor_name: [u8; 16],
+    pub monitor_name_len: usize,
+}
+
+impl EdidInfo {
+    pub const fn empty() -> Self {
+        EdidInfo {
+            preferred: None,
+            source: "",
+            manufacturer: [0; 3],
+            has_manufacturer: false,
+            product_code: 0,
+            monitor_name: [0; 16],
+            monitor_name_len: 0,
+        }
+    }
+
+    pub fn manufacturer_str(&self) -> Option<&str> {
+        if self.has_manufacturer {
+            core::str::from_utf8(&self.manufacturer).ok()
+        } else {
+            None
+        }
+    }
+
+    pub fn name_str(&self) -> Option<&str> {
+        if self.monitor_name_len > 0 {
+            core::str::from_utf8(&self.monitor_name[..self.monitor_name_len]).ok()
+        } else {
+            None
+        }
+    }
+}
+
+/// Validate a base 128-byte EDID block and extract its preferred active timing,
+/// PNP manufacturer ID, product code, and monitor name descriptor (tag 0xFC).
+fn parse_edid(bytes: &[u8], source: &'static str) -> Option<EdidInfo> {
     const HEADER: [u8; 8] = [0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00];
     if bytes.len() < 128 || bytes[..8] != HEADER {
         return None;
@@ -57,24 +98,56 @@ fn parse_edid_preferred(bytes: &[u8]) -> Option<(u32, u32)> {
     if sum != 0 {
         return None;
     }
+
+    let mut info = EdidInfo::empty();
+    info.source = source;
+
+    let raw_mfg = u16::from_be_bytes([bytes[8], bytes[9]]);
+    let m0 = (((raw_mfg >> 10) & 0x1F) as u8).wrapping_add(b'A' - 1);
+    let m1 = (((raw_mfg >> 5) & 0x1F) as u8).wrapping_add(b'A' - 1);
+    let m2 = ((raw_mfg & 0x1F) as u8).wrapping_add(b'A' - 1);
+    if (b'A'..=b'Z').contains(&m0) && (b'A'..=b'Z').contains(&m1) && (b'A'..=b'Z').contains(&m2) {
+        info.manufacturer = [m0, m1, m2];
+        info.has_manufacturer = true;
+    }
+    info.product_code = u16::from_le_bytes([bytes[10], bytes[11]]);
+
     for off in [54usize, 72, 90, 108] {
         let pixel_clock = u16::from_le_bytes([bytes[off], bytes[off + 1]]);
-        if pixel_clock == 0 {
-            continue;
-        }
-        let h_active = bytes[off + 2] as u32 | (((bytes[off + 4] as u32) >> 4) << 8);
-        let v_active = bytes[off + 5] as u32 | (((bytes[off + 7] as u32) >> 4) << 8);
-        if h_active >= MIN_W && v_active >= MIN_H && h_active <= MAX_W && v_active <= MAX_H {
-            return Some((h_active, v_active));
+        if pixel_clock != 0 {
+            if info.preferred.is_none() {
+                let h_active = bytes[off + 2] as u32 | (((bytes[off + 4] as u32) >> 4) << 8);
+                let v_active = bytes[off + 5] as u32 | (((bytes[off + 7] as u32) >> 4) << 8);
+                if h_active >= MIN_W
+                    && v_active >= MIN_H
+                    && h_active <= MAX_W
+                    && v_active <= MAX_H
+                {
+                    info.preferred = Some((h_active, v_active));
+                }
+            }
+        } else if bytes[off + 3] == 0xFC && info.monitor_name_len == 0 {
+            // Display Product Name descriptor (13 printable ASCII bytes max).
+            let raw = &bytes[off + 5..off + 18];
+            let mut end = raw.iter().position(|&b| b == 0x0A || b == 0).unwrap_or(raw.len());
+            while end > 0 && raw[end - 1] == b' ' {
+                end -= 1;
+            }
+            let n = end.min(info.monitor_name.len());
+            if n > 0 && raw[..n].iter().all(|b| (0x20..0x7F).contains(b)) {
+                info.monitor_name[..n].copy_from_slice(&raw[..n]);
+                info.monitor_name_len = n;
+            }
         }
     }
-    None
+    Some(info)
 }
 
 fn read_edid_protocol<P: uefi::proto::ProtocolPointer + ?Sized>(
     handle: Handle,
+    source: &'static str,
     extract: impl FnOnce(&P) -> Option<&[u8]>,
-) -> Option<(u32, u32)> {
+) -> Option<EdidInfo> {
     let params = OpenProtocolParams {
         handle,
         agent: boot::image_handle(),
@@ -87,30 +160,29 @@ fn read_edid_protocol<P: uefi::proto::ProtocolPointer + ?Sized>(
     }
     .ok()?;
     let bytes = extract(&*proto)?;
-    parse_edid_preferred(bytes)
+    parse_edid(bytes, source)
 }
 
-/// Probe the monitor's preferred native resolution from UEFI EDID protocols
-/// attached to `handle` (`EdidActive` first, then `EdidDiscovered`).
-fn probe_edid_preferred(handle: Handle) -> Option<((u32, u32), &'static str)> {
-    let active = read_edid_protocol::<EdidActive>(handle, |p| {
+/// Probe the monitor's EDID metadata and preferred resolution attached to
+/// `handle` (`EdidActive` first, then `EdidDiscovered`).
+fn probe_edid(handle: Handle) -> Option<EdidInfo> {
+    let active = read_edid_protocol::<EdidActive>(handle, "monitor EDID active", |p| {
         if p.edid.is_null() || p.size_of_edid < 128 {
             return None;
         }
         // SAFETY: firmware provides a read-only buffer of `size_of_edid` bytes.
         Some(unsafe { core::slice::from_raw_parts(p.edid, (p.size_of_edid as usize).min(256)) })
     });
-    if let Some(mode) = active {
-        return Some((mode, "monitor EDID active"));
+    if active.is_some() {
+        return active;
     }
-    let discovered = read_edid_protocol::<EdidDiscovered>(handle, |p| {
+    read_edid_protocol::<EdidDiscovered>(handle, "monitor EDID", |p| {
         if p.edid.is_null() || p.size_of_edid < 128 {
             return None;
         }
         // SAFETY: firmware provides a read-only buffer of `size_of_edid` bytes.
         Some(unsafe { core::slice::from_raw_parts(p.edid, (p.size_of_edid as usize).min(256)) })
-    });
-    discovered.map(|mode| (mode, "monitor EDID"))
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -297,27 +369,90 @@ fn with_firmware_tables<R>(f: impl FnOnce() -> R) -> R {
     result
 }
 
-/// Read the current framebuffer geometry and any monitor EDID preferred mode
-/// from the primary UEFI GOP handle before choosing a backend.
-pub fn probe_initial_display(
-) -> Result<(DisplayMode, Option<((u32, u32), &'static str)>), &'static str> {
-    let handle = boot::get_handle_for_protocol::<GraphicsOutput>()
-        .map_err(|_| "UEFI GOP not found")?;
-    let edid = probe_edid_preferred(handle);
-    let mut gop = boot::open_protocol_exclusive::<GraphicsOutput>(handle)
-        .map_err(|_| "cannot open UEFI GOP")?;
-    let display = current_display(&mut gop)?;
-    Ok((display, edid))
+/// Summary returned by `probe_initial_display()` before selecting a backend.
+pub struct InitialProbe {
+    pub display: DisplayMode,
+    pub edid: Option<EdidInfo>,
+    pub handle_count: usize,
 }
 
-fn find_best_handle() -> Result<(Handle, DisplayMode, &'static str), &'static str> {
+fn score_handle(handle: Handle, primary: Option<Handle>) -> Option<(i32, Option<EdidInfo>)> {
+    let edid = probe_edid(handle);
+    let gop = boot::open_protocol_exclusive::<GraphicsOutput>(handle).ok()?;
+    let info = gop.current_mode_info();
+    let (cw, ch) = info.resolution();
+    let cur_usable = format_flag(info.pixel_format()).is_some()
+        && cw >= MIN_W as usize
+        && ch >= MIN_H as usize
+        && cw <= MAX_W as usize
+        && ch <= MAX_H as usize
+        && info.stride() >= cw;
+    let edid_matches = edid
+        .and_then(|e| e.preferred)
+        .is_some_and(|(ew, eh)| find_mode(&gop, ew, eh, None).is_some());
+    let has_any_usable = cur_usable || gop.modes().any(|m| mode_geometry(&m).is_some());
+    if !has_any_usable {
+        return None;
+    }
+
+    let mut score = 0i32;
+    if edid_matches {
+        score += 2000;
+    }
+    if edid.is_some() {
+        score += 1000;
+    }
+    if primary == Some(handle) {
+        score += 500;
+    }
+    if cur_usable {
+        score += 100;
+    }
+    let (aw, ah) = edid.and_then(|e| e.preferred).unwrap_or((cw as u32, ch as u32));
+    let area_bonus = ((aw as u64).saturating_mul(ah as u64).min(3840 * 2160) / 10_000) as i32;
+    score += area_bonus;
+    Some((score, edid))
+}
+
+fn ranked_handles() -> Result<(Vec<(Handle, i32, Option<EdidInfo>)>, usize), &'static str> {
+    let primary = boot::get_handle_for_protocol::<GraphicsOutput>().ok();
     let handles = boot::locate_handle_buffer(boot::SearchType::ByProtocol(
         &<GraphicsOutput as Identify>::GUID,
     ))
     .map_err(|_| "UEFI GOP not found")?;
-
+    let total = handles.len();
+    let mut ranked = Vec::new();
     for &handle in handles.iter() {
-        let edid = probe_edid_preferred(handle);
+        if let Some((score, edid)) = score_handle(handle, primary) {
+            ranked.push((handle, score, edid));
+        }
+    }
+    ranked.sort_unstable_by(|a, b| b.1.cmp(&a.1));
+    Ok((ranked, total))
+}
+
+/// Inspect all UEFI GOP handles, score them for connected monitors/EDID and
+/// primary console output, and return the best active display + EDID metadata.
+pub fn probe_initial_display() -> Result<InitialProbe, &'static str> {
+    let (ranked, total) = ranked_handles()?;
+    for (handle, _score, edid) in ranked {
+        if let Ok(mut gop) = boot::open_protocol_exclusive::<GraphicsOutput>(handle) {
+            if let Ok(display) = current_display(&mut gop) {
+                return Ok(InitialProbe {
+                    display,
+                    edid,
+                    handle_count: total,
+                });
+            }
+        }
+    }
+    Err("UEFI GOP has no usable 32bpp linear mode")
+}
+
+fn find_best_handle() -> Result<(Handle, DisplayMode, &'static str, Option<EdidInfo>, usize), &'static str> {
+    let (ranked, total) = ranked_handles()?;
+
+    for (handle, _score, edid) in ranked {
         let Ok(mut gop) = boot::open_protocol_exclusive::<GraphicsOutput>(handle) else {
             continue;
         };
@@ -341,10 +476,12 @@ fn find_best_handle() -> Result<(Handle, DisplayMode, &'static str), &'static st
         let mut chosen: Option<Mode> = None;
         let mut source = "firmware GOP";
 
-        if let Some(((ew, eh), edid_src)) = edid {
-            if let Some(m) = find_mode(&gop, ew, eh, None) {
-                chosen = Some(m);
-                source = edid_src;
+        if let Some(info) = edid {
+            if let Some((ew, eh)) = info.preferred {
+                if let Some(m) = find_mode(&gop, ew, eh, None) {
+                    chosen = Some(m);
+                    source = info.source;
+                }
             }
         }
 
@@ -382,17 +519,17 @@ fn find_best_handle() -> Result<(Handle, DisplayMode, &'static str), &'static st
         }
 
         if let Ok(display) = current_display(&mut gop) {
-            return Ok((handle, display, source));
+            return Ok((handle, display, source, edid, total));
         }
     }
     Err("UEFI GOP has no usable 32bpp linear mode")
 }
 
-/// Locate the active GOP, match the monitor/firmware resolution, keep Boot
-/// Services alive for runtime switching, and return the framebuffer geometry
-/// plus the resolution selection source.
+/// Locate the best GOP handle, match the monitor/firmware resolution, keep
+/// Boot Services alive for runtime switching, and return the framebuffer
+/// geometry plus resolution selection source and EDID/handle metadata.
 /// Must be called before our own GDT/IDT takeover.
-pub fn init() -> Result<(DisplayMode, &'static str), &'static str> {
+pub fn init() -> Result<(DisplayMode, &'static str, Option<EdidInfo>, usize), &'static str> {
     // Capture the firmware's tables before anything replaces them.
     let fw = FirmwareTables {
         gdt: sgdt(),
@@ -405,10 +542,10 @@ pub fn init() -> Result<(DisplayMode, &'static str), &'static str> {
         gs: GS::get_reg(),
     };
 
-    let (handle, mode, source) = find_best_handle()?;
+    let (handle, mode, source, edid, handle_count) = find_best_handle()?;
     GOP_HANDLE.store(handle.as_ptr() as usize, Ordering::Release);
     *FW_TABLES.lock() = Some(fw);
-    Ok((mode, source))
+    Ok((mode, source, edid, handle_count))
 }
 
 /// Check whether the firmware advertises a usable mode of exactly `w` x `h`.

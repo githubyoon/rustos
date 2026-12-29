@@ -19,8 +19,124 @@
 
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, AtomicUsize, Ordering};
+use spin::Mutex;
 
+use crate::serial::{inl, outl};
 use crate::{gop, svga, vbe};
+
+const PCI_CONFIG_ADDR: u16 = 0xCF8;
+const PCI_CONFIG_DATA: u16 = 0xCFC;
+
+#[derive(Clone, Copy)]
+pub struct GpuInfo {
+    pub vendor_id: u16,
+    pub device_id: u16,
+    pub subclass: u8,
+    pub bus: u8,
+    pub dev: u8,
+    pub func: u8,
+}
+
+impl GpuInfo {
+    pub fn vendor_name(&self) -> &'static str {
+        match self.vendor_id {
+            0x8086 => "Intel",
+            0x1002 | 0x1022 => "AMD",
+            0x10DE => "NVIDIA",
+            0x15AD => "VMware",
+            0x1234 => "QEMU/Bochs",
+            0x1AF4 => "VirtIO",
+            0x1B36 => "QEMU QXL",
+            0x80EE => "VirtualBox",
+            0x1414 => "Hyper-V",
+            0x1013 => "Cirrus",
+            _ => "PCI",
+        }
+    }
+}
+
+fn pci_read32(bus: u8, dev: u8, func: u8, offset: u8) -> u32 {
+    let addr = 0x8000_0000u32
+        | ((bus as u32) << 16)
+        | ((dev as u32) << 11)
+        | ((func as u32) << 8)
+        | ((offset as u32) & 0xFC);
+    unsafe {
+        outl(PCI_CONFIG_ADDR, addr);
+        inl(PCI_CONFIG_DATA)
+    }
+}
+
+/// Read-only scan for the primary PCI display controller (class `0x03`).
+/// Prefers VGA-compatible controllers (`subclass 0x00`) over 3D/other display
+/// devices when multiple GPUs are present (e.g. Intel iGPU + NVIDIA dGPU).
+fn scan_primary_gpu() -> Option<GpuInfo> {
+    let mut fallback: Option<GpuInfo> = None;
+    for bus in 0..=255u16 {
+        let bus = bus as u8;
+        for dev in 0..32u8 {
+            let id = pci_read32(bus, dev, 0, 0x00);
+            if id == 0xFFFF_FFFF {
+                continue;
+            }
+            let header = pci_read32(bus, dev, 0, 0x0C);
+            let functions = if (header >> 16) & 0x80 != 0 { 8u8 } else { 1u8 };
+            for func in 0..functions {
+                let id = pci_read32(bus, dev, func, 0x00);
+                if id == 0xFFFF_FFFF {
+                    continue;
+                }
+                let class_reg = pci_read32(bus, dev, func, 0x08);
+                let base_class = (class_reg >> 24) as u8;
+                if base_class != 0x03 {
+                    continue;
+                }
+                let subclass = (class_reg >> 16) as u8;
+                let info = GpuInfo {
+                    vendor_id: (id & 0xFFFF) as u16,
+                    device_id: (id >> 16) as u16,
+                    subclass,
+                    bus,
+                    dev,
+                    func,
+                };
+                if subclass == 0x00 {
+                    return Some(info);
+                }
+                if fallback.is_none() {
+                    fallback = Some(info);
+                }
+            }
+        }
+    }
+    fallback
+}
+
+/// Snapshot of display diagnostics captured during boot.
+#[derive(Clone, Copy)]
+pub struct Diagnostics {
+    pub gpu: Option<GpuInfo>,
+    pub edid: Option<gop::EdidInfo>,
+    pub gop_handles: usize,
+}
+
+static DIAGNOSTICS: Mutex<Diagnostics> = Mutex::new(Diagnostics {
+    gpu: None,
+    edid: None,
+    gop_handles: 0,
+});
+
+pub fn diagnostics() -> Diagnostics {
+    *DIAGNOSTICS.lock()
+}
+
+fn record_diagnostics(gpu: Option<GpuInfo>, edid: Option<gop::EdidInfo>, gop_handles: usize) {
+    *DIAGNOSTICS.lock() = Diagnostics {
+        gpu,
+        edid,
+        gop_handles,
+    };
+}
 
 #[derive(Clone, Copy, Debug)]
 pub struct DisplayMode {
@@ -200,14 +316,43 @@ pub fn parse_mode(s: &str) -> Option<(u32, u32)> {
 }
 
 fn configure_initial_mode() -> Result<DisplayMode, &'static str> {
-    let (current, edid) = gop::probe_initial_display()?;
-    if let Some(((ew, eh), src)) = edid {
-        crate::serial_println!("[display] {} preferred resolution: {}x{}", src, ew, eh);
+    let gpu = scan_primary_gpu();
+    if let Some(g) = gpu {
+        crate::serial_println!(
+            "[display] GPU: {} {:04x}:{:04x} (PCI {:02x}:{:02x}.{}, subclass {:02x})",
+            g.vendor_name(),
+            g.vendor_id,
+            g.device_id,
+            g.bus,
+            g.dev,
+            g.func,
+            g.subclass
+        );
+    }
+
+    let probe = gop::probe_initial_display()?;
+    let current = probe.display;
+    #[cfg(not(feature = "force-gop"))]
+    let edid_pref = probe.edid.and_then(|e| e.preferred.map(|m| (m, e.source)));
+    if let Some(info) = probe.edid {
+        if let Some((ew, eh)) = info.preferred {
+            crate::serial_println!(
+                "[display] {} preferred resolution: {}x{} (name={:?}, mfg={:?}, prod={:#06x}, GOP handles={})",
+                info.source,
+                ew,
+                eh,
+                info.name_str().unwrap_or(""),
+                info.manufacturer_str().unwrap_or(""),
+                info.product_code,
+                probe.handle_count
+            );
+        }
     } else {
         crate::serial_println!(
-            "[display] no EDID preferred mode; firmware GOP is {}x{}",
+            "[display] no EDID preferred mode; firmware GOP is {}x{} (GOP handles={})",
             current.width,
-            current.height
+            current.height,
+            probe.handle_count
         );
     }
 
@@ -223,7 +368,7 @@ fn configure_initial_mode() -> Result<DisplayMode, &'static str> {
             // multiple of 8 on Bochs VBE (e.g. 1366 -> 1360).
             let mut candidates: [(u32, u32, &str); 5] = [(0, 0, ""); 5];
             let mut count = 0usize;
-            if let Some(((ew, eh), src)) = edid {
+            if let Some(((ew, eh), src)) = edid_pref {
                 candidates[count] = (ew, eh, src);
                 count += 1;
                 if ew % 8 != 0 {
@@ -250,6 +395,7 @@ fn configure_initial_mode() -> Result<DisplayMode, &'static str> {
                     VBE_RGB.store(current.is_rgb as u8, Ordering::Relaxed);
                     set_backend(Backend::Vbe);
                     record_auto_mode(tw, th, src);
+                    record_diagnostics(gpu, probe.edid, probe.handle_count);
                     crate::serial_println!(
                         "[display] Bochs VBE selected {}x{} ({})",
                         tw,
@@ -275,7 +421,7 @@ fn configure_initial_mode() -> Result<DisplayMode, &'static str> {
             // falling back to 1280x800 only if neither fits.
             let mut candidates: [(u32, u32, &str); 3] = [(0, 0, ""); 3];
             let mut count = 0usize;
-            if let Some(((ew, eh), src)) = edid {
+            if let Some(((ew, eh), src)) = edid_pref {
                 candidates[count] = (ew, eh, src);
                 count += 1;
             }
@@ -294,6 +440,7 @@ fn configure_initial_mode() -> Result<DisplayMode, &'static str> {
                     SVGA_RGB.store(current.is_rgb as u8, Ordering::Relaxed);
                     set_backend(Backend::Svga);
                     record_auto_mode(tw, th, src);
+                    record_diagnostics(gpu, probe.edid, probe.handle_count);
                     crate::serial_println!(
                         "[display] VMware SVGA selected {}x{} ({})",
                         tw,
@@ -313,14 +460,16 @@ fn configure_initial_mode() -> Result<DisplayMode, &'static str> {
     }
 
     // Real-hardware path: keep UEFI Boot Services alive and use GOP SetMode.
-    let (mode, src) = gop::init()?;
+    let (mode, src, gop_edid, handle_count) = gop::init()?;
     set_backend(Backend::Gop);
     record_auto_mode(mode.width as u32, mode.height as u32, src);
+    record_diagnostics(gpu, gop_edid, handle_count);
     crate::serial_println!(
-        "[display] UEFI GOP selected {}x{} ({})",
+        "[display] UEFI GOP selected {}x{} ({}, {} handle(s))",
         mode.width,
         mode.height,
-        src
+        src,
+        handle_count
     );
     Ok(mode)
 }

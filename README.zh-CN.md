@@ -75,8 +75,9 @@ UEFI (OVMF / 真实固件) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/ma
     - `Snake`：24x16 网格贪吃蛇游戏。方向键/WASD 移动，`P` 暂停，游戏结束后按
       Space/Enter 或点击 `Restart` 按钮。显示分数、最高分和长度。
     - `Settings`：带四个侧边栏选项卡的控制中心。`Appearance` 实时切换壁纸预设
-      (`Midnight`、`Aurora`、`Sunset`、`Graphite`)；`Display` 切换分辨率与 UI 缩放
-      (`Auto`、`100%`、`125%`、`150%`、`200%`)；`Aliases` 列出、添加、删除和清空 shell
+      (`Midnight`、`Aurora`、`Sunset`、`Graphite`)；`Display` 切换分辨率（含返回显示器/驱动
+      首选模式的 `Auto` 按钮）与 UI 缩放 (`Auto`、`100%`、`125%`、`150%`、`200%`)，
+      并显示检测到的 GPU、首选模式与 EDID 显示器信息；`Aliases` 列出、添加、删除和清空 shell
       别名 (在输入框中按 Enter 添加)；`About` 显示账户/会话信息并提供 `Open Terminal`、
       `Reset wallpaper`、`Reset scale`、`Reboot` 和 `Shutdown` 操作。更改保存在
       `/config/<user>` 中并立即生效。
@@ -124,11 +125,13 @@ UEFI (OVMF / 真实固件) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/ma
     文件时会先询问 `Overwrite? [y/N]`。
 - **分辨率切换**：在 shell 中通过 `res WxH` (别名 `resolution`) 运行时切换，同时保留
   应用状态，重新绘制窗口/任务栏/终端布局，并缩放 Paint 画布和应用视图。
-  - **启动时自动匹配分辨率**：启动时通过 UEFI EDID（先 `EdidActive` 再
-    `EdidDiscovered`）读取显示器的原生/首选分辨率；若不可用则沿用固件当前的 GOP 模式，
-    仅当两者均不适用时回退到 `1280x800`（Bochs VBE 下宽度向下对齐为 8 的倍数）。
-    `/config/<user>/res` 中保存的手动设置仍会生效。
-  - `res` (无参数)：显示当前分辨率、后端、自动/手动状态、检测到的首选模式和可用模式。
+  - **启动时自动匹配分辨率**：启动时以只读方式识别 PCI 显示控制器，并对所有 UEFI GOP
+    句柄评分（优先支持 EDID 时序、具备 EDID 元数据、主控制台输出、可用 32bpp 模式及更大
+    面积），从 `EdidActive`/`EdidDiscovered` 解析原生分辨率、厂商 ID、产品代码与显示器
+    名称；若无可用 EDID 则沿用固件当前 GOP 模式，仅当两者均不适用时回退到 `1280x800`
+    （Bochs VBE 下宽度向下对齐为 8 的倍数）。`/config/<user>/res` 中的手动设置仍会生效。
+  - `res` (无参数)：显示当前分辨率、后端、自动/手动状态、首选模式、PCI GPU 厂商/ID 与
+    GOP 句柄数、EDID 显示器信息和可用模式。
   - `res auto` (`res reset`)：清除手动保存的分辨率并切回显示器/驱动首选模式。
   - **34 种预设**：640x480, 720x480, 720x576, 800x600, 832x624, 960x540, 960x640,
     1024x600, 1024x768, 1152x864, 1280x720, 1280x768, 1280x800, 1280x960, 1280x1024,

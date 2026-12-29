@@ -58,6 +58,7 @@ const MODE_H: i32 = 36;
 const MODE_GX: i32 = 10;
 const MODE_GY: i32 = 10;
 const PREV_RECT: (i32, i32, i32, i32) = (CONTENT_X, 278, 96, 30);
+const AUTO_RES_RECT: (i32, i32, i32, i32) = (CONTENT_X + 108, 278, 122, 30);
 const NEXT_RECT: (i32, i32, i32, i32) = (CONTENT_RIGHT - 96, 278, 96, 30);
 const SCALE_OPTIONS: [Option<i32>; 5] = [None, Some(1000), Some(1250), Some(1500), Some(2000)];
 const SCALE_LABELS: [&str; 5] = ["Auto", "100%", "125%", "150%", "200%"];
@@ -469,9 +470,24 @@ fn render_display(c: &mut Canvas, state: &SettingsState) {
     let pw = page_txt.len() as i32 * 16;
     let prev_enabled = page > 0;
     let next_enabled = page + 1 < pages;
+    let is_auto_res = crate::config::load_res().is_none();
     draw_btn_at(c, PREV_RECT.0, PREV_RECT.1, PREV_RECT.2, PREV_RECT.3, "Prev", false, false, prev_enabled);
+    {
+        let (ax, ay, aw, ah) = AUTO_RES_RECT;
+        let (fill, border, txt) = if is_auto_res {
+            (0x17365E, C_ACCENT, 0xFFFFFF)
+        } else {
+            (0x131F34, C_CARD_BORDER, C_TEXT)
+        };
+        c.round_rect(ax, ay, aw, ah, 10, fill);
+        c.round_outline(ax, ay, aw, ah, 10, if is_auto_res { 2 } else { 1 }, border);
+        let tw = 4 * 16;
+        c.text(ax + (aw - tw) / 2, ay + (ah - 16) / 2, "Auto", 2, txt, None);
+    }
     draw_btn_at(c, NEXT_RECT.0, NEXT_RECT.1, NEXT_RECT.2, NEXT_RECT.3, "Next", false, false, next_enabled);
-    c.text(CONTENT_X + (CONTENT_W - pw) / 2, PREV_RECT.1 + 7, &page_txt, 2, C_MUTED, None);
+    let page_left = AUTO_RES_RECT.0 + AUTO_RES_RECT.2 + 12;
+    let page_right = NEXT_RECT.0 - 12;
+    c.text(page_left + (page_right - page_left - pw) / 2, PREV_RECT.1 + 7, &page_txt, 2, C_MUTED, None);
 
     c.fill_rect(CONTENT_X, 326, CONTENT_W, 1, C_DIVIDER);
     c.text(CONTENT_X, 344, "UI SCALE", 2, C_MUTED, None);
@@ -495,11 +511,38 @@ fn render_display(c: &mut Canvas, state: &SettingsState) {
         let tw = SCALE_LABELS[i].len() as i32 * 16;
         c.text(rx + (rw - tw) / 2, ry + (rh - 16) / 2, SCALE_LABELS[i], 2, txt, None);
     }
+    let diag = crate::display::diagnostics();
+    let gpu_txt = if let Some(gpu) = diag.gpu {
+        format!("{} {:04x}:{:04x}", gpu.vendor_name(), gpu.vendor_id, gpu.device_id)
+    } else {
+        String::from("unknown GPU")
+    };
+    let pref_txt = if let Some((aw, ah, src)) = crate::display::auto_mode() {
+        format!("{}x{} ({})", aw, ah, src)
+    } else {
+        String::from("unknown")
+    };
+    let mon_txt = if let Some(edid) = diag.edid {
+        if let Some(name) = edid.name_str() {
+            String::from(name)
+        } else if let Some(mfg) = edid.manufacturer_str() {
+            format!("{} {:#06x}", mfg, edid.product_code)
+        } else {
+            String::from("EDID")
+        }
+    } else {
+        String::from("no EDID")
+    };
+    let line1 = format!(
+        "GPU: {} | Preferred: {} | Monitor: {}",
+        gpu_txt, pref_txt, mon_txt
+    );
+    draw_ellipsis(c, CONTENT_X, 438, &line1, (CONTENT_W / 8) as usize, 1, 0xAFC2D5);
     c.text(
         CONTENT_X,
-        444,
+        456,
         "Saved in /config/<user> (resolution, scale).",
-        2,
+        1,
         C_MUTED,
         None,
     );
@@ -659,6 +702,16 @@ fn settings_press_inner(state: &mut SettingsState, lx: i32, ly: i32) -> Settings
                     state.res_page = (state.res_page - 1).min(pages - 1);
                 }
                 return SettingsAction::None;
+            }
+            if hit(AUTO_RES_RECT, lx, ly) {
+                crate::config::clear_res();
+                if let Some((aw, ah, _)) = crate::display::auto_mode() {
+                    let (cw, ch) = crate::fb::screen_size();
+                    if (cw as u32, ch as u32) != (aw, ah) {
+                        crate::display::request_auto();
+                    }
+                }
+                return SettingsAction::Relayout;
             }
             if hit(NEXT_RECT, lx, ly) {
                 if state.res_page + 1 < pages {

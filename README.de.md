@@ -96,7 +96,9 @@ UEFI (OVMF / real firmware) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/m
       Highscore und Länge.
     - `Settings`: Kontrollzentrum mit vier Seitenleisten-Registern. `Appearance` zeigt
       Live-Hintergrundvorlagen (`Midnight`, `Aurora`, `Sunset`, `Graphite`); `Display` ändert
-      Auflösung und UI-Skalierung (`Auto`, `100%`, `125%`, `150%`, `200%`); `Aliases` listet,
+      Auflösung (mit `Auto`-Schaltfläche für den bevorzugten Monitor-/Treiber-Modus)
+      und UI-Skalierung (`Auto`, `100%`, `125%`, `150%`, `200%`) und zeigt erkannte GPU,
+      bevorzugten Modus und EDID-Monitorinformationen; `Aliases` listet,
       fügt hinzu, entfernt und löscht Shell-Aliase (Enter fügt aus dem Eingabefeld hinzu);
       `About` zeigt Konto-/Sitzungsdetails und bietet `Open Terminal`, `Reset wallpaper`,
       `Reset scale`, `Reboot` und `Shutdown`. Änderungen werden unter `/config/<user>`
@@ -164,14 +166,18 @@ UEFI (OVMF / real firmware) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/m
 - **Auflösungswechsel**: zur Laufzeit mit Shell-`res WxH` (Alias `resolution`), wobei der
   App-Zustand erhalten bleibt, Fenster-/Taskleisten-/Terminal-Layout neu gezeichnet und
   Paint-Canvas sowie App-Ansichten skaliert werden.
-  - **Automatische Startauflösung**: Beim Start liest RustOS die native bzw.
-    bevorzugte Auflösung des Monitors über UEFI-EDID (`EdidActive`, dann
-    `EdidDiscovered`), übernimmt andernfalls den aktiven GOP-Modus der Firmware
-    und fällt nur auf `1280x800` zurück, wenn beides nicht passt (bei Bochs VBE
-    wird die Breite auf ein Vielfaches von 8 abgerundet). Manuelle Werte in
-    `/config/<user>/res` werden weiterhin angewendet.
+  - **Automatische Startauflösung**: Beim Start erkennt RustOS den PCI-
+    Display-Controller schreibgeschützt, bewertet alle UEFI-GOP-Handles
+    (unterstütztes EDID-Timing → EDID-Metadaten → primäre Konsole → nutzbarer
+    32bpp-Modus → größere Fläche), liest native Auflösung, Hersteller-ID,
+    Produktcode und Monitornamen aus `EdidActive`/`EdidDiscovered`, übernimmt
+    andernfalls den aktiven GOP-Modus der Firmware und fällt nur auf `1280x800`
+    zurück, wenn beides nicht passt (bei Bochs VBE wird die Breite auf ein
+    Vielfaches von 8 abgerundet). Manuelle Werte in `/config/<user>/res` werden
+    weiterhin angewendet.
   - `res` (ohne Argument): zeigt aktuelle Auflösung, Backend, Auto-/Manuell-
-    Status, erkannten bevorzugten Modus und verfügbare Modi.
+    Status, bevorzugten Modus, PCI-GPU/Anzahl der GOP-Handles, EDID-Monitorinfos
+    und verfügbare Modi.
   - `res auto` (`res reset`): löscht die manuelle Überschreibung und kehrt zum
     bevorzugten Monitor-/Treiber-Modus zurück.
   - **34 Voreinstellungen**: 640x480, 720x480, 720x576, 800x600, 832x624, 960x540, 960x640,
