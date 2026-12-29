@@ -53,9 +53,9 @@ VGA_GEOM_ARGS=()
 RES_SPEC="${RUSTOS_RES:-auto}"
 if [[ "$RES_SPEC" == "auto" ]]; then
     if command -v xrandr >/dev/null 2>&1 && [[ -n "${DISPLAY:-}" ]]; then
-        detected="$(xrandr --current 2>/dev/null | awk '/ connected primary / {for (i=1;i<=NF;i++) if ($i ~ /^[0-9]+x[0-9]+\+/) {sub(/\+.*/, "", $i); print $i; exit}}')"
+        detected="$(xrandr --current 2>/dev/null | awk '/ connected primary / {for (i=1;i<=NF;i++) if ($i ~ /^[0-9]+x[0-9]+\+/) {sub(/\+.*/, "", $i); print $i; exit}}' || true)"
         if [[ -z "${detected:-}" ]]; then
-            detected="$(xrandr --current 2>/dev/null | awk '/ connected / {for (i=1;i<=NF;i++) if ($i ~ /^[0-9]+x[0-9]+\+/) {sub(/\+.*/, "", $i); print $i; exit}}')"
+            detected="$(xrandr --current 2>/dev/null | awk '/ connected / {for (i=1;i<=NF;i++) if ($i ~ /^[0-9]+x[0-9]+\+/) {sub(/\+.*/, "", $i); print $i; exit}}' || true)"
         fi
         RES_SPEC="${detected:-}"
     fi
