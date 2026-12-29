@@ -46,12 +46,55 @@ fi
 export GDK_SCALE=1
 export GDK_DPI_SCALE=1
 
-echo "Booting RustOS (UEFI GUI, $IMG)"
+# Pass the host primary monitor resolution to QEMU stdvga so OVMF GOP matches
+# the real display instead of defaulting to 1280x800. Override with RUSTOS_RES=WxH
+# or disable with RUSTOS_RES=default.
+VGA_GEOM_ARGS=()
+RES_SPEC="${RUSTOS_RES:-auto}"
+if [[ "$RES_SPEC" == "auto" ]]; then
+    if command -v xrandr >/dev/null 2>&1 && [[ -n "${DISPLAY:-}" ]]; then
+        detected="$(xrandr --current 2>/dev/null | awk '/ connected primary / {for (i=1;i<=NF;i++) if ($i ~ /^[0-9]+x[0-9]+\+/) {sub(/\+.*/, "", $i); print $i; exit}}')"
+        if [[ -z "${detected:-}" ]]; then
+            detected="$(xrandr --current 2>/dev/null | awk '/ connected / {for (i=1;i<=NF;i++) if ($i ~ /^[0-9]+x[0-9]+\+/) {sub(/\+.*/, "", $i); print $i; exit}}')"
+        fi
+        RES_SPEC="${detected:-}"
+    fi
+    if [[ -z "$RES_SPEC" || "$RES_SPEC" == "auto" ]]; then
+        # On Wayland, xrandr may be unavailable or show no outputs. Prefer the
+        # connected internal panel, then any other connected DRM output.
+        for connector in /sys/class/drm/card*-*; do
+            [[ -r "$connector/status" && "$(cat "$connector/status")" == connected ]] || continue
+            [[ "$(basename "$connector")" == *eDP-* && -s "$connector/modes" ]] || continue
+            RES_SPEC="$(head -n 1 "$connector/modes")"
+            break
+        done
+        if [[ -z "$RES_SPEC" || "$RES_SPEC" == "auto" ]]; then
+            for connector in /sys/class/drm/card*-*; do
+                [[ -r "$connector/status" && "$(cat "$connector/status")" == connected ]] || continue
+                [[ -s "$connector/modes" ]] || continue
+                RES_SPEC="$(head -n 1 "$connector/modes")"
+                break
+            done
+        fi
+    fi
+fi
+if [[ "$RES_SPEC" =~ ^([0-9]+)[xX]([0-9]+)$ ]]; then
+    gw="${BASH_REMATCH[1]}"
+    gh="${BASH_REMATCH[2]}"
+    # Bochs VBE requires width to be a multiple of 8 and supports up to 5120x2880 with 64 MiB VRAM.
+    gw=$(( (gw / 8) * 8 ))
+    if (( gw >= 640 && gh >= 480 && gw <= 5120 && gh <= 2880 )); then
+        VGA_GEOM_ARGS=(-global "VGA.xres=${gw}" -global "VGA.yres=${gh}")
+    fi
+fi
+
+echo "Booting RustOS (UEFI GUI, $IMG${VGA_GEOM_ARGS:+, display ${gw}x${gh}})"
 qemu-system-x86_64 \
     -machine pc \
     -m 512M \
     -vga std \
     -global VGA.vgamem_mb=64 \
+    "${VGA_GEOM_ARGS[@]}" \
     -display gtk,show-menubar=off,zoom-to-fit=off \
     -serial stdio \
     -drive if=pflash,format=raw,readonly=on,file="$OVMF_CODE" \
