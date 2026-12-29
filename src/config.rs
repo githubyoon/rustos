@@ -1,19 +1,30 @@
 //! Per-user persistent configuration stored under `/config/<username>`.
 //!
-//! Stores display resolution (`res`), shell command history (`history`), and
-//! the internal terminal clipboard (`clipboard`) in RSFS with owner-only
+//! Stores display resolution (`res`), UI scale (`scale`), desktop wallpaper
+//! (`wallpaper`), shell aliases (`aliases`), shell command history (`history`),
+//! and the internal terminal clipboard (`clipboard`) in RSFS with owner-only
 //! permissions (`0o700` directory, `0o600` files). Because RustOS has no
 //! process isolation, kernel code and root can still access these files.
 
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use crate::{display, rsfs, users};
 
 const CONFIG_ROOT: &str = "/config";
 static RELOAD_PENDING: AtomicBool = AtomicBool::new(false);
+static WALLPAPER: AtomicUsize = AtomicUsize::new(0);
+
+/// Desktop wallpaper presets selectable from Settings or `/config/<user>/wallpaper`.
+pub const WALLPAPER_NAMES: [&str; 4] = ["Midnight", "Aurora", "Sunset", "Graphite"];
+pub const WALLPAPER_PALETTES: [[u32; 3]; 4] = [
+    [0x070B17, 0x0D1730, 0x1B2145],
+    [0x06181C, 0x0B2B31, 0x16414A],
+    [0x170B20, 0x2A1532, 0x3B1D2E],
+    [0x0B0D12, 0x141820, 0x202531],
+];
 
 pub fn user_dir(name: &str) -> String {
     format!("{}/{}", CONFIG_ROOT, name)
@@ -179,6 +190,71 @@ pub fn load_clipboard() -> Option<Vec<u8>> {
 /// Save internal terminal clipboard bytes to `/config/<username>/clipboard`.
 pub fn save_clipboard(data: &[u8]) {
     let _ = write_bytes("clipboard", data);
+}
+
+/// Active wallpaper preset index (0..WALLPAPER_NAMES.len()).
+pub fn wallpaper() -> usize {
+    WALLPAPER.load(Ordering::Acquire).min(WALLPAPER_NAMES.len() - 1)
+}
+
+/// Load the wallpaper preset index from `/config/<username>/wallpaper`.
+pub fn load_wallpaper() -> usize {
+    let Some(bytes) = read_bytes("wallpaper") else { return 0; };
+    let Ok(text) = core::str::from_utf8(&bytes) else { return 0; };
+    let name = text.trim();
+    WALLPAPER_NAMES
+        .iter()
+        .position(|n| n.eq_ignore_ascii_case(name))
+        .unwrap_or(0)
+}
+
+/// Save a wallpaper preset to `/config/<username>/wallpaper` and make it active.
+pub fn save_wallpaper(index: usize) -> bool {
+    let index = index.min(WALLPAPER_NAMES.len() - 1);
+    let text = format!("{}\n", WALLPAPER_NAMES[index]);
+    if !write_bytes("wallpaper", text.as_bytes()) {
+        return false;
+    }
+    WALLPAPER.store(index, Ordering::Release);
+    true
+}
+
+/// Apply the active user's saved wallpaper preset (used at boot and after `su`).
+pub fn apply_saved_wallpaper() {
+    WALLPAPER.store(load_wallpaper(), Ordering::Release);
+}
+
+/// Load shell aliases from `/config/<username>/aliases` (`name=value` lines).
+pub fn load_aliases() -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let Some(bytes) = read_bytes("aliases") else { return out; };
+    let Ok(text) = core::str::from_utf8(&bytes) else { return out; };
+    for line in text.lines() {
+        let line = line.trim_end_matches('\r');
+        if line.is_empty() {
+            continue;
+        }
+        let Some((name, value)) = line.split_once('=') else { continue; };
+        let name = name.trim();
+        let value = value.trim();
+        if name.is_empty() || name.len() > 32 || value.len() > 256 || out.len() >= 64 {
+            continue;
+        }
+        out.push((String::from(name), String::from(value)));
+    }
+    out
+}
+
+/// Persist shell aliases as `name=value` lines in `/config/<username>/aliases`.
+pub fn save_aliases(entries: &[(String, String)]) -> bool {
+    let mut out = String::new();
+    for (name, value) in entries {
+        out.push_str(name);
+        out.push('=');
+        out.push_str(value);
+        out.push('\n');
+    }
+    write_bytes("aliases", out.as_bytes())
 }
 
 /// Request reloading per-user config after switching accounts via `su`.

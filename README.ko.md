@@ -53,6 +53,10 @@ UEFI (OVMF/실제 펌웨어) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/
     닫고 독의 앱 버튼으로 다시 엽니다. 독에서 활성 앱 버튼을 다시 누르면 창을 숨기고,
     창이 숨겨지면 독을 안내하는 힌트 카드가 표시됩니다.
     타이틀바 버튼으로 최소화하거나 최대화/복원하고, 오른쪽 아래 모서리를 드래그해 크기를 조절합니다.
+    타이틀바를 더블클릭하거나 위로 끌어 올려 포인터가 화면 맨 위에 닿으면 전체화면이 전환됩니다.
+    전체화면에서는 상단 바와 독이 숨겨지고 창이 화면 전체를 채우며, 타이틀바는 남아 있어
+    더블클릭하거나 최대화/복원 버튼으로 해제할 수 있습니다. 전체화면을 나가면 이전의
+    일반/최대화 창 크기와 위치가 복원됩니다.
   - 내장 앱 (독에서 클릭해 전환):
     - `Terminal`: 텍스트 콘솔 뷰포트(기본 72x32자)와 셸. 마우스 휠 또는 Page Up/Down으로 최대 512줄의 터미널 기록을 스크롤합니다.
       터미널 글자를 드래그해 선택하고 `Ctrl+Shift+C`로 RustOS 내부 클립보드에 복사한 뒤 `Ctrl+Shift+V`로 셸에 붙여넣습니다.
@@ -77,9 +81,16 @@ UEFI (OVMF/실제 펌웨어) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/
       마우스·키보드 IRQ 활동 막대 그래프.
     - `Snake`: 24x16 격자 스네이크 게임. 방향키/WASD 조종, `P` 일시정지,
       게임 오버 후 Space/Enter 또는 `Restart` 버튼으로 재시작. 점수/최고점/길이 표시.
-  - 하단 독: 떠 있는 라운드 독에 `Terminal`, `Files`, `Paint`, `Clock`, `Monitor`,
-    `Snake`, `Help`, `Clear`, `Reboot`, `Shutdown` 버튼, 앱별 색상 도트, 마우스 호버/클릭
-    하이라이트(활성 앱 버튼은 계속 강조)를 제공합니다. 명령 버튼(`Help`/`Clear`/
+    - `Settings`: 4개 사이드바 탭이 있는 제어 센터입니다. `Appearance`에서 실시간
+      월페이퍼 프리셋(`Midnight`, `Aurora`, `Sunset`, `Graphite`)을 고르고,
+      `Display`에서 해상도와 UI 배율(`Auto`, `100%`, `125%`, `150%`, `200%`)을
+      바꾸며, `Aliases`에서 셸 별명을 목록으로 보고 추가/삭제/전체 삭제할 수 있고
+      (입력란에서 Enter로 추가), `About`에서 계정/세션 정보와 `Open Terminal`,
+      `Reset wallpaper`, `Reset scale`, `Reboot`, `Shutdown` 작업을 제공합니다.
+      변경 사항은 `/config/<user>`에 저장되고 즉시 적용됩니다.
+  - 하단 독: 떠 있는 라운드 독에 11개 버튼(`Terminal`, `Files`, `Paint`, `Clock`,
+    `Monitor`, `Snake`, `Settings`, `Help`, `Clear`, `Reboot`, `Shutdown`), 앱별 색상
+    도트, 마우스 호버/클릭 하이라이트(활성 앱 버튼은 계속 강조)를 제공합니다. 명령 버튼(`Help`/`Clear`/
     `Reboot`/`Shutdown`)은 터미널로 전환해 셸 명령을 실행하며, 창이 닫혀 있어도 창을
     다시 엽니다.
   - 앱 프레임은 오프스크린 버퍼(1080x500)에 그린 뒤 한 번에 블릿하고, 창 드래그는
@@ -186,6 +197,11 @@ UEFI (OVMF/실제 펌웨어) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/
 - **키보드**: PS/2 i8042 초기화(IRQ1 + set2→set1 translation + 스캔 활성화),
   US 배열, Shift/Caps Lock, 백스페이스, Ctrl+C(좌/우 Ctrl), 키패드 Enter/Slash.
 - **셸 편집**: ↑/↓ 명령 히스토리(16개, 시리얼 `ESC[A/B` 포함), Tab 명령 자동완성.
+- **셸 별명**: `alias 이름=명령`(또는 `alias 이름 명령`)으로 영구 별명을 정의하고,
+  `alias [NAME]`으로 목록/내용을 보며, `unalias NAME...` 또는 `unalias -a`로 삭제합니다.
+  별명은 명령 위치(줄 시작과 `;`/`|` 뒤)에서 확장되고, 루프 보호와 함께 연쇄 별명을
+  따르며, 뒤 인자를 유지하고 Tab 완성에도 포함됩니다. 사용자별
+  `/config/<user>/aliases`에 저장되어 부팅 시와 `su` 후에 불러옵니다.
 - **입력 경로 2개**: PS/2 키보드와 COM1 시리얼.
 - **하드웨어 프로브**: `cpu`(CPUID), `disk`(primary master ATA IDENTIFY),
   `date`(CMOS RTC UTC), `memmap`(UEFI 메모리 맵 상세).
@@ -287,6 +303,8 @@ GUI에서도 키보드(PS/2)와 시리얼 입력은 모두 같은 셸로 들어�
 | `res WxH` | 실행 중 해상도 변경 (프리셋 34종 또는 640x480..8192x8192 사용자 지정) |
 | `resolution WxH` | `res`의 별칭 |
 | `scale [PCT\|auto\|reset]` | UI 배율 표시/재정의 (`auto`/`reset`, `50..400`, `0.5..4.0`, `150%`; `/config/<user>/scale`에 저장) |
+| `alias [NAME[=VALUE]]` | 별명 목록/내용 표시 또는 영구 별명 정의·교체 (`alias NAME VALUE`도 허용; `/config/<user>/aliases`에 저장, 최대 64개) |
+| `unalias NAME...` | 별명 하나 이상 삭제 (`-a`는 전체 삭제; `/config/<user>/aliases`에 저장) |
 | `ls [OPTION...] [PATH...]` | RSFS 폴더 목록 (기본: 현재 폴더; `-l`은 권한/소유자/그룹/크기/날짜, 그 외 `-a`, `-h`, `-R`, `-F` 등) |
 | `cd PATH` | 현재 폴더 변경 (`.`/`..`/절대·상대 경로) |
 | `pwd` | 현재 폴더 절대 경로 표시 |
@@ -341,7 +359,7 @@ GUI에서도 키보드(PS/2)와 시리얼 입력은 모두 같은 셸로 들어�
 
 GNU coreutils 호환 명령은 `src/coreutils/` 아래 `no_std` Rust 커널 내장 기능으로 제공됩니다. 명령과 옵션에 따라 호환 범위가 다르며, 프로세스 제어·심볼릭 링크·장치 노드·SELinux 컨텍스트처럼 현재 베어메탈 환경에서 제공하지 않는 기능은 지원되지 않습니다.
 
-비어 있는 RSFS로 처음 부팅하거나 `/etc/passwd`가 없으면 첫 부팅 마법사가 root 비밀번호와 확인, 사용자 이름, 사용자 비밀번호와 확인을 입력받습니다(Tab/Enter로 필드 이동, 비밀번호는 가려지며 최소 4자). 사용자 이름은 ASCII 영숫자·`_`·`-`로 1–24자이며 영숫자로 시작해야 하고 `root`는 사용할 수 없습니다. 계정과 계정별 salt가 적용된 비밀번호 해시(SHA-256, 1024회 반복)는 `/etc/passwd`(권한 `0600`, 소유자 `root:root`)에 저장됩니다. 첫 사용자는 UID/GID 1000과 `/home/<이름>`(`0700`)으로 생성되며, 시스템은 그 사용자의 세션과 홈 폴더에서 시작합니다(UID 1000 계정이 없으면 root로 폴백). `sudo 명령 [인자...]`은 root 비밀번호로 인증한 뒤 명령 하나를 root 권한으로 실행하며, 인증 성공 후 해당 UID에 대해 15분 동안 기억합니다. `sudo su root`(또는 `sudo su`)는 지속적인 root 세션으로 전환하고, 비-root 사용자의 직접 `su root`는 거부됩니다. `su [USER]`는 계정을 전환하며, 다른 비-root 계정으로 갈 때는 대상 계정의 비밀번호가 필요하고 해당 사용자의 `/config` 설정을 다시 불러옵니다. root는 비밀번호 없이 전환할 수 있습니다. `sudo useradd [-m] [-u UID] [-g GID] 이름`은 계정을 추가합니다(root 전용; UID/GID는 1000부터 자동 배정되고 GID 기본값은 UID이며, `-m`은 `0700`의 `/home/NAME`을 생성). 새 계정은 `sudo passwd 이름`으로 비밀번호를 설정할 때까지 잠금(`!`) 상태입니다. `passwd [USER]`는 현재 계정의 비밀번호를 바꾸거나 root인 경우 임의 계정의 비밀번호를 바꿉니다. 비-root 사용자가 기존 비밀번호를 변경할 때는 현재 비밀번호를 먼저 입력해야 하며 비밀번호는 최소 4자입니다. `id [USER]`, `whoami`, `groups [USER]`, `who`, `users`, `logname`은 활성 계정을 표시하거나 로컬 계정을 조회합니다. 사용자별 설정은 `/config/<유저이름>`(`/config`는 `0755` `root:root`, 각 사용자 디렉터리는 해당 사용자 소유 `0700`, 파일은 `0600`)에 저장되며 해상도(`res`), UI 배율(`scale`, `scale [auto|50..400|0.5..4.0]`), 셸 명령 기록(`history`), 터미널 내부 클립보드(`clipboard`)가 포함되고 부팅 및 `su` 계정 전환 시 자동으로 불러옵니다. RSFS는 엔트리마다 Unix 스타일 권한 비트와 소유자/그룹 ID를 저장하며(새 파일 `0644`, 새 폴더 `0755`, 생성자 소유; 루트 디렉터리 `0755` `root:root`), 파일 작업에 소유자/그룹/기타 읽기/쓰기 비트와 디렉터리 탐색/목록/생성 검사를 적용하고 root는 이를 우회합니다. 소유자(또는 root)는 `chmod`로 권한을 바꾸고, `chown`/`chgrp`로 소유권을 바꾸는 것은 root만 가능하며 `format`/`mkfs`도 root만 실행할 수 있습니다. 이는 커널 내부의 계정 문맥이며 프로세스 격리가 아니므로 커널 코드나 디스크에 대한 보안 경계는 아닙니다.
+비어 있는 RSFS로 처음 부팅하거나 `/etc/passwd`가 없으면 첫 부팅 마법사가 root 비밀번호와 확인, 사용자 이름, 사용자 비밀번호와 확인을 입력받습니다(Tab/Enter로 필드 이동, 비밀번호는 가려지며 최소 4자). 사용자 이름은 ASCII 영숫자·`_`·`-`로 1–24자이며 영숫자로 시작해야 하고 `root`는 사용할 수 없습니다. 계정과 계정별 salt가 적용된 비밀번호 해시(SHA-256, 1024회 반복)는 `/etc/passwd`(권한 `0600`, 소유자 `root:root`)에 저장됩니다. 첫 사용자는 UID/GID 1000과 `/home/<이름>`(`0700`)으로 생성되며, 시스템은 그 사용자의 세션과 홈 폴더에서 시작합니다(UID 1000 계정이 없으면 root로 폴백). `sudo 명령 [인자...]`은 root 비밀번호로 인증한 뒤 명령 하나를 root 권한으로 실행하며, 인증 성공 후 해당 UID에 대해 15분 동안 기억합니다. `sudo su root`(또는 `sudo su`)는 지속적인 root 세션으로 전환하고, 비-root 사용자의 직접 `su root`는 거부됩니다. `su [USER]`는 계정을 전환하며, 다른 비-root 계정으로 갈 때는 대상 계정의 비밀번호가 필요하고 해당 사용자의 `/config` 설정을 다시 불러옵니다. root는 비밀번호 없이 전환할 수 있습니다. `sudo useradd [-m] [-u UID] [-g GID] 이름`은 계정을 추가합니다(root 전용; UID/GID는 1000부터 자동 배정되고 GID 기본값은 UID이며, `-m`은 `0700`의 `/home/NAME`을 생성). 새 계정은 `sudo passwd 이름`으로 비밀번호를 설정할 때까지 잠금(`!`) 상태입니다. `passwd [USER]`는 현재 계정의 비밀번호를 바꾸거나 root인 경우 임의 계정의 비밀번호를 바꿉니다. 비-root 사용자가 기존 비밀번호를 변경할 때는 현재 비밀번호를 먼저 입력해야 하며 비밀번호는 최소 4자입니다. `id [USER]`, `whoami`, `groups [USER]`, `who`, `users`, `logname`은 활성 계정을 표시하거나 로컬 계정을 조회합니다. 사용자별 설정은 `/config/<유저이름>`(`/config`는 `0755` `root:root`, 각 사용자 디렉터리는 해당 사용자 소유 `0700`, 파일은 `0600`)에 저장되며 해상도(`res`), UI 배율(`scale`, `scale [auto|50..400|0.5..4.0]`), 데스크톱 월페이퍼 프리셋(`wallpaper`), 셸 별명(`aliases`, 한 줄에 `name=command`), 셸 명령 기록(`history`), 터미널 내부 클립보드(`clipboard`)가 포함되고 부팅 및 `su` 계정 전환 시 자동으로 불러오며 대부분은 `Settings` 앱에서도 바꿀 수 있습니다. RSFS는 엔트리마다 Unix 스타일 권한 비트와 소유자/그룹 ID를 저장하며(새 파일 `0644`, 새 폴더 `0755`, 생성자 소유; 루트 디렉터리 `0755` `root:root`), 파일 작업에 소유자/그룹/기타 읽기/쓰기 비트와 디렉터리 탐색/목록/생성 검사를 적용하고 root는 이를 우회합니다. 소유자(또는 root)는 `chmod`로 권한을 바꾸고, `chown`/`chgrp`로 소유권을 바꾸는 것은 root만 가능하며 `format`/`mkfs`도 root만 실행할 수 있습니다. 이는 커널 내부의 계정 문맥이며 프로세스 격리가 아니므로 커널 코드나 디스크에 대한 보안 경계는 아닙니다.
 
 `grep`은 기본 정규식(`.`, `*`, `^`, `$`)과 `-i`, `-v`, `-n`, `-c`, `-l`, `-F`, `-x`, `-w` 같은 일반 옵션을 지원합니다. `tr`은 바이트 범위, 변환, 삭제, 중복 압축을 지원하고 `tee`는 파이프 입력을 RSFS 파일에 쓸 수 있습니다. `join`은 키 필드로 두 파일을 결합하고 `split`은 조각을 RSFS에 쓰며 `dd`는 `if=`, `of=`, `bs=`, `count=`, `skip=`을 지원합니다.
 
@@ -363,8 +381,9 @@ src/display.rs        # 해상도 프리셋/파서, VBE·SVGA·GOP 백엔드 선
 src/svga.rs           # VMware SVGA II PCI 레지스터/FIFO 드라이버, SVGA_CMD_UPDATE 프레젠테이션
 src/gop.rs            # UEFI GOP 런타임 SetMode (Boot Services 유지, 펌웨어 테이블/세그먼트 스왑)
 src/fb.rs             # 프레임버퍼 텍스트 콘솔 (문자 그리드, RGBX/BGRX, 스크롤백/선택) + GUI 그리기/스케일 blit + 커서, 배율 재정의, 클립보드
-src/gui.rs            # 데스크톱 (상태바/공유 창/독), 첫 부팅 계정 설정 마법사, 앱 전환·클릭·드래그·호버·리사이즈 이벤트 루프
+src/gui.rs            # 데스크톱 (상태바/공유 창/독), 첫 부팅 계정 설정 마법사, 앱 전환·클릭·드래그·호버·리사이즈·전체화면 이벤트 루프
 src/apps.rs           # 내장 앱: Paint, Clock, System Monitor, Snake + 공용 그리기 헬퍼
+src/settings_app.rs   # Settings 제어 센터 (Appearance/Display/Aliases/About), 월페이퍼, 해상도, 배율, 별명 편집
 src/files_app.rs      # 내장 Files 앱: RSFS 폴더 탐색·이름 변경·복사/이동/삭제
 src/canvas.rs         # 오프스크린 캔버스 드로잉 프리미티브 (선/원/텍스트/블릿)
 src/interrupts.rs     # GDT/TSS/IDT, PIC/PIT/PS2 키보드+마우스, 예외 IRQ 핸들러, 펌웨어 호출 후 IRQ 재무장
@@ -376,7 +395,7 @@ src/vbe.rs            # Bochs VBE DISPI 임의 해상도 런타임 전환 (VRAM/
 src/cpu.rs            # CPUID 프로브 (벤더/브랜드/기능/하이퍼바이저)
 src/ata.rs            # ATA PIO IDENTIFY 프로브 + LBA28 멀티섹터 PIO(REP IN/OUTSW)/캐시 플러시
 src/rsfs.rs           # RSFS 파일 시스템 (GPT 탐색/포맷/마운트, FAT/디렉터리 캐시, 경로/폴더, 권한/소유자/그룹 메타데이터, 배치 I/O, 읽기/쓰기/삭제/df/fsck)
-src/config.rs         # 사용자별 /config/<user> 설정 (res/scale/history/clipboard, 0700/0600, su 후 재적용)
+src/config.rs         # 사용자별 /config/<user> 설정 (res/scale/wallpaper/aliases/history/clipboard, 0700/0600, su 후 재적용)
 src/users.rs          # 계정, 첫 부팅 설정, salt 적용 비밀번호 해시, 현재 UID/GID, useradd/passwd/su 헬퍼
 src/serial.rs         # COM1 16550 (인라인 asm in/out), 폴링 입력
 src/shell.rs          # 라인 편집기(Shell::feed) + 명령 실행 (히스토리/Tab, 파이프/리다이렉션, 묶음 도움말, GUI 버튼 submit, scale/RSFS/계정 명령)

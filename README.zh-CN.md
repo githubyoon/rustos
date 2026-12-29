@@ -49,6 +49,9 @@ UEFI (OVMF / 真实固件) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/ma
     圆角窗口，同一时间只有一个活动应用。拖动标题栏移动窗口时保留应用状态和回滚文本；
     `X` 关闭窗口，程序坞按钮可重新打开。再次点击当前活动的程序坞按钮会隐藏窗口，并显示
     指向程序坞的淡雅提示卡片。标题栏按钮可最小化或最大化/还原窗口，拖动右下角可调整大小。
+    双击标题栏，或将标题栏向上拖动直到指针到达屏幕顶部，可切换全屏：隐藏顶部栏和程序坞，
+    窗口铺满屏幕，标题栏仍然保留，可再次双击或点击最大化/还原按钮退出；退出全屏时恢复
+    之前的普通或最大化位置与大小。
   - 内置应用 (点击程序坞按钮切换)：
     - `Terminal`：文本控制台视口 (默认 72x32 字符) 和 shell。使用鼠标滚轮或按 Page Up/Down 可滚动查看最多 512 行终端历史。
       拖动鼠标选择终端文本，按 `Ctrl+Shift+C` 复制到 RustOS 内部剪贴板，再按 `Ctrl+Shift+V` 粘贴到 shell。
@@ -70,9 +73,15 @@ UEFI (OVMF / 真实固件) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/ma
       鼠标和键盘 IRQ 活动的柱状图。
     - `Snake`：24x16 网格贪吃蛇游戏。方向键/WASD 移动，`P` 暂停，游戏结束后按
       Space/Enter 或点击 `Restart` 按钮。显示分数、最高分和长度。
-  - 底部程序坞：悬浮圆角程序坞，包含 `Terminal`、`Files`、`Paint`、`Clock`、`Monitor`、
-    `Snake`、`Help`、`Clear`、`Reboot`、`Shutdown` 按钮、按应用区分颜色的圆点以及悬停/点击
-    高亮 (活动应用按钮保持点亮)。命令按钮 (`Help`/`Clear`/`Reboot`/`Shutdown`) 会切换到
+    - `Settings`：带四个侧边栏选项卡的控制中心。`Appearance` 实时切换壁纸预设
+      (`Midnight`、`Aurora`、`Sunset`、`Graphite`)；`Display` 切换分辨率与 UI 缩放
+      (`Auto`、`100%`、`125%`、`150%`、`200%`)；`Aliases` 列出、添加、删除和清空 shell
+      别名 (在输入框中按 Enter 添加)；`About` 显示账户/会话信息并提供 `Open Terminal`、
+      `Reset wallpaper`、`Reset scale`、`Reboot` 和 `Shutdown` 操作。更改保存在
+      `/config/<user>` 中并立即生效。
+  - 底部程序坞：悬浮圆角程序坞，包含 11 个按钮 (`Terminal`、`Files`、`Paint`、`Clock`、
+    `Monitor`、`Snake`、`Settings`、`Help`、`Clear`、`Reboot`、`Shutdown`)、按应用区分
+    颜色的圆点以及悬停/点击高亮 (活动应用按钮保持点亮)。命令按钮 (`Help`/`Clear`/`Reboot`/`Shutdown`) 会切换到
     终端并运行 shell 命令；即使窗口已关闭也会重新打开。
   - 应用帧渲染到离屏 1080x500 缓冲区后一次性位块传输；拖动时复制现有像素，因此更新
     不会闪烁。在 VMware SVGA 上仅通过 `SVGA_CMD_UPDATE` 发送变化像素的包围盒，即使在
@@ -165,6 +174,10 @@ UEFI (OVMF / 真实固件) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/ma
 - **键盘**：PS/2 i8042 初始化 (IRQ1 + set2→set1 转换 + 启用扫描)、US 布局、
   Shift/Caps Lock、Backspace、Ctrl+C (左右 Ctrl) 以及小键盘 Enter/Slash。
 - **Shell 编辑**：↑/↓ 命令历史 (16 条，包括串口 `ESC[A/B`)、Tab 命令补全。
+- **Shell 别名**：用 `alias 名称=命令` (或 `alias 名称 命令`) 定义持久别名，用
+  `alias [NAME]` 列出/查看，用 `unalias NAME...` 或 `unalias -a` 删除。别名在命令位置
+  (行首以及 `;`/`|` 之后) 展开，支持带循环保护的链式别名、保留后续参数并参与 Tab 补全。
+  别名按用户保存在 `/config/<user>/aliases`，启动时和 `su` 后加载。
 - **两种输入路径**：PS/2 键盘和 COM1 串口。
 - **硬件探测**：`cpu` (CPUID)、`disk` (主盘 ATA IDENTIFY)、`date` (CMOS RTC UTC)、
   `memmap` (详细 UEFI 内存映射)。RTC 在读取前后检查更新进行中 (UIP) 标志，并且只接受
@@ -260,6 +273,8 @@ X11/XWayland (`GDK_BACKEND=x11`) 上打开 GTK 窗口；vmmouse 以绝对坐标�
 | `res WxH` | 运行时切换分辨率 (34 种预设或自定义 640x480..8192x8192) |
 | `resolution WxH` | `res` 的别名 |
 | `scale [PCT\|auto\|reset]` | 显示或覆盖 UI 缩放 (`auto`/`reset`、`50..400`、`0.5..4.0` 或 `150%`；保存在 `/config/<user>/scale`) |
+| `alias [NAME[=VALUE]]` | 列出别名、显示 `NAME` 或定义/替换持久别名 (也接受 `alias NAME VALUE`；保存在 `/config/<user>/aliases`，最多 64 个) |
+| `unalias NAME...` | 删除一个或多个别名 (`-a` 清空全部；保存在 `/config/<user>/aliases`) |
 | `ls [OPTION...] [PATH...]` | 列出 RSFS 文件夹 (默认当前文件夹；`-l` 显示权限/所有者/组/大小/日期，另支持 `-a`、`-h`、`-R`、`-F` 等) |
 | `cd PATH` | 更改当前文件夹 (`.`/`..`/绝对/相对路径) |
 | `pwd` | 输出当前文件夹的绝对路径 |
@@ -314,7 +329,7 @@ Shell 还提供 GNU coreutils 兼容命令。与现有 shell 命令同名的 —
 
 GNU coreutils 兼容命令以内置 `no_std` Rust 内核代码的形式位于 `src/coreutils/`。不同命令和选项的兼容程度不同；当前裸机环境不具备的进程控制、符号链接、设备节点和 SELinux 上下文功能不可用。
 
-首次使用空白 RSFS 分区启动时，或缺少 `/etc/passwd` 时，首次启动向导会要求输入 root 密码及确认、用户名以及用户密码及确认（Tab/Enter 在字段间移动；密码以掩码显示且至少 4 个字符）。用户名由 1–24 个 ASCII 字母、数字、`_` 或 `-` 组成，必须以字母或数字开头，且不能为 `root`。账户和按账户加盐的密码哈希（SHA-256，1024 次迭代）保存在 `/etc/passwd`（权限 `0600`，所有者 `root:root`）。第一个用户以 UID/GID 1000 和 `/home/<名称>`（`0700`）创建，系统在该用户的会话和主目录中启动（若不存在 UID 1000 账户则回退到 root）。`sudo COMMAND [ARGS...]` 使用 root 密码验证后以 root 权限运行一条命令；验证成功后对该 UID 缓存 15 分钟。`sudo su root`（或 `sudo su`）进入持久 root 会话，而非 root 用户直接执行 `su root` 会被拒绝。`su [USER]` 切换账户，切换到其他非 root 账户时需要目标账户密码，并重新加载该用户的 `/config` 设置；root 无需密码即可切换。使用 `sudo useradd [-m] [-u UID] [-g GID] NAME` 添加账户（仅 root；UID/GID 从 1000 起自动分配，GID 默认为 UID，`-m` 创建权限 `0700` 的 `/home/NAME`）；新账户在使用 `sudo passwd NAME` 设置密码前处于锁定（`!`）状态。`passwd [USER]` 修改当前账户密码，root 可修改任意账户密码；非 root 用户修改已有密码时必须先输入当前密码，且密码至少 4 个字符。`id [USER]`、`whoami`、`groups [USER]`、`who`、`users` 和 `logname` 显示当前账户或查询本地账户。各用户的设置保存在 `/config/<用户名>`（`/config` 为 `0755` `root:root`，每个用户目录为该用户所有的 `0700`，文件为 `0600`），包括分辨率（`res`）、UI 缩放（`scale`，`scale [auto|50..400|0.5..4.0]`）、shell 命令历史（`history`）和终端内部剪贴板（`clipboard`），在启动和 `su` 切换账户后加载。RSFS 在每个条目中保存 Unix 风格权限位和所有者/组 ID（新文件 `0644`、新文件夹 `0755`，归创建者所有；根目录 `0755` `root:root`），对文件操作应用所有者/组/其他读写位以及文件夹搜索/列表/创建检查，并允许 root 绕过这些检查。所有者（或 root）可通过 `chmod` 修改权限，只有 root 可通过 `chown`/`chgrp` 更改所有权；`format`/`mkfs` 也需要 root。这是内核中的账户上下文，不提供进程隔离，也不能防范内核代码或直接读取磁盘的访问。
+首次使用空白 RSFS 分区启动时，或缺少 `/etc/passwd` 时，首次启动向导会要求输入 root 密码及确认、用户名以及用户密码及确认（Tab/Enter 在字段间移动；密码以掩码显示且至少 4 个字符）。用户名由 1–24 个 ASCII 字母、数字、`_` 或 `-` 组成，必须以字母或数字开头，且不能为 `root`。账户和按账户加盐的密码哈希（SHA-256，1024 次迭代）保存在 `/etc/passwd`（权限 `0600`，所有者 `root:root`）。第一个用户以 UID/GID 1000 和 `/home/<名称>`（`0700`）创建，系统在该用户的会话和主目录中启动（若不存在 UID 1000 账户则回退到 root）。`sudo COMMAND [ARGS...]` 使用 root 密码验证后以 root 权限运行一条命令；验证成功后对该 UID 缓存 15 分钟。`sudo su root`（或 `sudo su`）进入持久 root 会话，而非 root 用户直接执行 `su root` 会被拒绝。`su [USER]` 切换账户，切换到其他非 root 账户时需要目标账户密码，并重新加载该用户的 `/config` 设置；root 无需密码即可切换。使用 `sudo useradd [-m] [-u UID] [-g GID] NAME` 添加账户（仅 root；UID/GID 从 1000 起自动分配，GID 默认为 UID，`-m` 创建权限 `0700` 的 `/home/NAME`）；新账户在使用 `sudo passwd NAME` 设置密码前处于锁定（`!`）状态。`passwd [USER]` 修改当前账户密码，root 可修改任意账户密码；非 root 用户修改已有密码时必须先输入当前密码，且密码至少 4 个字符。`id [USER]`、`whoami`、`groups [USER]`、`who`、`users` 和 `logname` 显示当前账户或查询本地账户。各用户的设置保存在 `/config/<用户名>`（`/config` 为 `0755` `root:root`，每个用户目录为该用户所有的 `0700`，文件为 `0600`），包括分辨率（`res`）、UI 缩放（`scale`，`scale [auto|50..400|0.5..4.0]`）、桌面壁纸预设（`wallpaper`）、shell 别名（`aliases`，每行一个 `name=command`）、shell 命令历史（`history`）和终端内部剪贴板（`clipboard`），在启动和 `su` 切换账户后加载，大部分也可在 `Settings` 应用中修改。RSFS 在每个条目中保存 Unix 风格权限位和所有者/组 ID（新文件 `0644`、新文件夹 `0755`，归创建者所有；根目录 `0755` `root:root`），对文件操作应用所有者/组/其他读写位以及文件夹搜索/列表/创建检查，并允许 root 绕过这些检查。所有者（或 root）可通过 `chmod` 修改权限，只有 root 可通过 `chown`/`chgrp` 更改所有权；`format`/`mkfs` 也需要 root。这是内核中的账户上下文，不提供进程隔离，也不能防范内核代码或直接读取磁盘的访问。
 
 `grep` 支持基本正则表达式 (`.`, `*`, `^`, `$`) 和常见选项如 `-i`, `-v`, `-n`,
 `-c`, `-l`, `-F`, `-x`, `-w`。`tr` 支持字节范围、转换、删除和压缩；`tee` 将管道
@@ -337,8 +352,9 @@ src/display.rs        # 分辨率预设/解析器、VBE/SVGA/GOP 后端选择和
 src/svga.rs           # VMware SVGA II PCI 寄存器/FIFO 驱动、SVGA_CMD_UPDATE 呈现
 src/gop.rs            # UEFI GOP 运行时 SetMode (保留 Boot Services，切换固件表/段)
 src/fb.rs             # 帧缓冲文本控制台 (字符网格、RGBX/BGRX、回滚/选择) + GUI 绘制/缩放位块传输 + 光标、缩放覆盖、剪贴板
-src/gui.rs            # 桌面 (状态栏/共享窗口/程序坞)、首次启动账户设置向导、应用切换、点击/拖动/悬停/调整大小事件循环
+src/gui.rs            # 桌面 (状态栏/共享窗口/程序坞)、首次启动账户设置向导、应用切换、点击/拖动/悬停/调整大小/全屏事件循环
 src/apps.rs           # 内置应用：Paint、Clock、System Monitor、Snake + 共享绘制辅助函数
+src/settings_app.rs   # Settings 控制中心 (Appearance/Display/Aliases/About)、壁纸、分辨率、缩放、别名编辑
 src/files_app.rs      # 内置 Files 应用：RSFS 文件夹浏览/重命名/复制/移动/删除
 src/canvas.rs         # 离屏画布绘制原语 (线/圆/文本/位块传输)
 src/interrupts.rs     # GDT/TSS/IDT、PIC/PIT/PS2 键盘+鼠标、异常/IRQ 处理、固件调用后 IRQ 重配
@@ -350,7 +366,7 @@ src/vbe.rs            # Bochs VBE DISPI 任意分辨率运行时切换 (VRAM/对
 src/cpu.rs            # CPUID 探测 (厂商/品牌/特性/虚拟机监控器)
 src/ata.rs            # ATA PIO IDENTIFY 探测 + LBA28 多扇区 PIO (REP IN/OUTSW)/缓存刷新
 src/rsfs.rs           # RSFS 文件系统 (GPT 发现/格式化/挂载、FAT/目录缓存、路径/文件夹、权限/所有者/组元数据、批量 I/O、读/写/删除/df/fsck)
-src/config.rs         # 按用户的 /config/<user> 设置 (res/scale/history/clipboard，0700/0600，su 后重新加载)
+src/config.rs         # 按用户的 /config/<user> 设置 (res/scale/wallpaper/aliases/history/clipboard，0700/0600，su 后重新加载)
 src/users.rs          # 账户、首次启动设置、加盐密码哈希、当前 UID/GID、useradd/passwd/su 辅助函数
 src/serial.rs         # COM1 16550 (内联 asm in/out)、轮询输入
 src/shell.rs          # 行编辑器 (Shell::feed) + 命令执行 (历史/Tab、管道/重定向、分组帮助、GUI 按钮提交、scale/RSFS/账户命令)

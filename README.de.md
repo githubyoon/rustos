@@ -59,7 +59,11 @@ UEFI (OVMF / real firmware) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/m
     öffnet es wieder. Erneutes Klicken auf die aktive Dock-Schaltfläche blendet das Fenster aus
     und zeigt eine dezente Hinweiskarte auf das Dock. Die Titelleistenschaltflächen minimieren
     oder maximieren/wiederherstellen das Fenster; ziehen Sie die rechte untere Ecke, um seine
-    Größe zu ändern.
+    Größe zu ändern. Doppelklicken auf die Titelleiste oder Ziehen nach oben, bis der Zeiger
+    den oberen Bildschirmrand erreicht, schaltet den Vollbildmodus um: obere Leiste und Dock
+    werden ausgeblendet, das Fenster füllt den Bildschirm und die Titelleiste bleibt sichtbar,
+    um per Doppelklick oder Maximieren/Wiederherstellen-Schaltfläche zu beenden; beim Verlassen
+    wird die vorherige normale oder maximierte Geometrie wiederhergestellt.
   - Integrierte Apps (Wechsel per Klick auf Dock-Schaltflächen):
     - `Terminal`: Textkonsolen-Viewport (standardmäßig 72x32 Zeichen) und Shell. Mausrad oder Bild auf/ab blättert bis zu 512 Zeilen Verlauf durch.
       Ziehen Sie über den Text, um ihn auszuwählen; `Ctrl+Shift+C` kopiert in die interne RustOS-Zwischenablage und `Ctrl+Shift+V` fügt ihn in die Shell ein.
@@ -89,8 +93,15 @@ UEFI (OVMF / real firmware) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/m
     - `Snake`: Schlangenspiel auf 24x16-Raster. Pfeiltasten/WASD zum Bewegen, `P` für Pause
       und Leertaste/Enter oder die `Restart`-Schaltfläche nach Game Over. Zeigt Punktzahl,
       Highscore und Länge.
-  - Unteres Dock: schwebendes, abgerundetes Dock mit Schaltflächen `Terminal`, `Files`,
-    `Paint`, `Clock`, `Monitor`, `Snake`, `Help`, `Clear`, `Reboot`, `Shutdown`,
+    - `Settings`: Kontrollzentrum mit vier Seitenleisten-Registern. `Appearance` zeigt
+      Live-Hintergrundvorlagen (`Midnight`, `Aurora`, `Sunset`, `Graphite`); `Display` ändert
+      Auflösung und UI-Skalierung (`Auto`, `100%`, `125%`, `150%`, `200%`); `Aliases` listet,
+      fügt hinzu, entfernt und löscht Shell-Aliase (Enter fügt aus dem Eingabefeld hinzu);
+      `About` zeigt Konto-/Sitzungsdetails und bietet `Open Terminal`, `Reset wallpaper`,
+      `Reset scale`, `Reboot` und `Shutdown`. Änderungen werden unter `/config/<user>`
+      gespeichert und sofort angewendet.
+  - Unteres Dock: schwebendes, abgerundetes Dock mit elf Schaltflächen (`Terminal`, `Files`,
+    `Paint`, `Clock`, `Monitor`, `Snake`, `Settings`, `Help`, `Clear`, `Reboot`, `Shutdown`),
     app-farbigen Punkten und Hover-/Klick-Hervorhebung (die Schaltfläche der aktiven App
     bleibt beleuchtet). Befehls-Schaltflächen (`Help`/`Clear`/`Reboot`/`Shutdown`) wechseln
     zum Terminal und führen Shell-Befehle aus; sie öffnen das Fenster auch dann wieder, wenn
@@ -220,6 +231,12 @@ UEFI (OVMF / real firmware) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/m
   Ziffernblock-Enter/Slash.
 - **Shell-Bearbeitung**: ↑/↓-Befehlshistorie (16 Einträge, inklusive seriell `ESC[A/B`),
   Tab-Befehlsvervollständigung.
+- **Shell-Aliase**: persistente Aliase mit `alias name=befehl` (oder `alias name befehl`)
+  definieren, mit `alias [NAME]` auflisten/anzeigen und mit `unalias NAME...` oder
+  `unalias -a` entfernen. Aliase werden an Befehlspositionen (Zeilenanfang und nach `;` oder
+  `|`) expandiert, folgen verketteten Aliasen mit Schleifenschutz, behalten nachfolgende
+  Argumente und werden bei Tab vervollständigt. Sie werden pro Benutzer in
+  `/config/<user>/aliases` gespeichert und beim Start sowie nach `su` geladen.
 - **Zwei Eingabewege**: PS/2-Tastatur und COM1-Serie.
 - **Hardware-Sonden**: `cpu` (CPUID), `disk` (ATA IDENTIFY des primären Masters), `date`
   (CMOS-RTC UTC), `memmap` (detaillierte UEFI-Speicherkarte). Die RTC prüft vor/nach dem
@@ -324,6 +341,8 @@ serielle Eingabe in dieselbe Shell.
 | `res WxH` | Auflösung zur Laufzeit umschalten (34 Voreinstellungen oder benutzerdefiniert 640x480..8192x8192) |
 | `resolution WxH` | Alias für `res` |
 | `scale [PCT\|auto\|reset]` | UI-Skalierung anzeigen/überschreiben (`auto`/`reset`, `50..400`, `0.5..4.0` oder `150%`; in `/config/<user>/scale` gespeichert) |
+| `alias [NAME[=VALUE]]` | Aliase auflisten, `NAME` anzeigen oder persistenten Alias definieren/ersetzen (auch `alias NAME VALUE`; in `/config/<user>/aliases` gespeichert, bis zu 64 Aliase) |
+| `unalias NAME...` | Einen oder mehrere Aliase entfernen (`-a` löscht alle; in `/config/<user>/aliases` gespeichert) |
 | `ls [OPTION...] [PATH...]` | RSFS-Ordner auflisten (Standard: aktueller Ordner; `-l` zeigt Rechte/Eigentümer/Gruppe/Größe/Datum, dazu `-a`, `-h`, `-R`, `-F`, ...) |
 | `cd PATH` | Aktuellen Ordner wechseln (`.`/`..`/absolute/relative Pfade) |
 | `pwd` | Absoluten Pfad des aktuellen Ordners ausgeben |
@@ -378,7 +397,7 @@ gleichem Namen — `cat`, `cp`, `date`, `df`, `echo`, `ls`, `mkdir`, `mv`, `pwd`
 
 GNU-coreutils-kompatible Befehle sind als integrierter `no_std`-Rust-Kernelcode unter `src/coreutils/` enthalten. Der Kompatibilitätsumfang unterscheidet sich je nach Befehl und Option. Funktionen, die die Bare-Metal-Umgebung nicht bereitstellt, etwa Prozesssteuerung, symbolische Links, Gerätedateien und SELinux-Kontexte, sind nicht verfügbar.
 
-Beim ersten Start mit einem leeren RSFS-Datenträger oder wenn `/etc/passwd` fehlt, fragt der Einrichtungsdialog nach root-Passwort und Bestätigung, einem Benutzernamen sowie Benutzerpasswort und Bestätigung (Tab/Enter wechselt zwischen Feldern; Passwörter werden verdeckt und müssen mindestens 4 Zeichen lang sein). Der Benutzername besteht aus 1–24 ASCII-Zeichen (Buchstaben, Ziffern, `_` oder `-`), muss mit Buchstabe oder Ziffer beginnen und darf nicht `root` sein. Konten und kontobezogene gesalzene Passwort-Hashes (SHA-256 mit 1024 Iterationen) liegen in `/etc/passwd` (Modus `0600`, Eigentümer `root:root`). Der erste Benutzer wird mit UID/GID 1000 und `/home/<name>` (`0700`) angelegt, und das System startet in dessen Sitzung und Home-Ordner (oder als root, falls kein UID-1000-Konto existiert). `sudo BEFEHL [ARGS...]` authentifiziert mit dem root-Passwort und führt einen Befehl als root aus; eine erfolgreiche Anmeldung wird für diese UID 15 Minuten gespeichert. `sudo su root` (oder `sudo su`) öffnet eine dauerhafte root-Sitzung, während direktes `su root` für Nicht-root-Benutzer verweigert wird. `su [USER]` wechselt das Konto, verlangt beim Wechsel zu einem anderen Nicht-root-Konto dessen Passwort und lädt die `/config`-Einstellungen dieses Benutzers neu; root kann ohne Passwort wechseln. Konten werden mit `sudo useradd [-m] [-u UID] [-g GID] NAME` angelegt (nur root; UID/GID werden ab 1000 automatisch vergeben, GID entspricht standardmäßig der UID, `-m` erstellt `/home/NAME` mit Modus `0700`); neue Konten sind gesperrt (`!`), bis mit `sudo passwd NAME` ein Passwort gesetzt wird. `passwd [USER]` ändert das eigene Passwort oder als root das jedes Kontos; ein Nicht-root-Benutzer muss beim Ändern eines bestehenden Passworts zuerst das aktuelle eingeben, und Passwörter müssen mindestens 4 Zeichen lang sein. `id [USER]`, `whoami`, `groups [USER]`, `who`, `users` und `logname` zeigen das aktive Konto oder schlagen ein lokales Konto nach. Benutzereinstellungen liegen unter `/config/<benutzername>` (`/config` ist `0755` `root:root`, jedes Benutzerverzeichnis gehört dem Benutzer mit `0700`, Dateien haben `0600`), darunter Auflösung (`res`), UI-Skalierung (`scale`, `scale [auto|50..400|0.5..4.0]`), Shell-Verlauf (`history`) und interne Terminal-Zwischenablage (`clipboard`); sie werden beim Start und nach `su` geladen. RSFS speichert pro Eintrag Unix-artige Berechtigungsbits und Eigentümer-/Gruppen-IDs (neue Dateien `0644`, neue Ordner `0755`, Eigentum des Erstellers; Wurzelverzeichnis `0755` `root:root`), setzt Lese-/Schreibbits für Eigentümer/Gruppe/Andere sowie Verzeichnis-Such-/Listen-/Erstellprüfungen bei Dateioperationen durch und lässt root diese Prüfungen umgehen. Eigentümer (oder root) können den Modus mit `chmod` ändern; nur root kann die Eigentümerschaft mit `chown`/`chgrp` ändern; `format`/`mkfs` erfordern ebenfalls root. Das ist ein Konto-Kontext im Kernel ohne Prozessisolation und keine Sicherheitsgrenze gegenüber Kernel-Code oder physischem Datenträgerzugriff.
+Beim ersten Start mit einem leeren RSFS-Datenträger oder wenn `/etc/passwd` fehlt, fragt der Einrichtungsdialog nach root-Passwort und Bestätigung, einem Benutzernamen sowie Benutzerpasswort und Bestätigung (Tab/Enter wechselt zwischen Feldern; Passwörter werden verdeckt und müssen mindestens 4 Zeichen lang sein). Der Benutzername besteht aus 1–24 ASCII-Zeichen (Buchstaben, Ziffern, `_` oder `-`), muss mit Buchstabe oder Ziffer beginnen und darf nicht `root` sein. Konten und kontobezogene gesalzene Passwort-Hashes (SHA-256 mit 1024 Iterationen) liegen in `/etc/passwd` (Modus `0600`, Eigentümer `root:root`). Der erste Benutzer wird mit UID/GID 1000 und `/home/<name>` (`0700`) angelegt, und das System startet in dessen Sitzung und Home-Ordner (oder als root, falls kein UID-1000-Konto existiert). `sudo BEFEHL [ARGS...]` authentifiziert mit dem root-Passwort und führt einen Befehl als root aus; eine erfolgreiche Anmeldung wird für diese UID 15 Minuten gespeichert. `sudo su root` (oder `sudo su`) öffnet eine dauerhafte root-Sitzung, während direktes `su root` für Nicht-root-Benutzer verweigert wird. `su [USER]` wechselt das Konto, verlangt beim Wechsel zu einem anderen Nicht-root-Konto dessen Passwort und lädt die `/config`-Einstellungen dieses Benutzers neu; root kann ohne Passwort wechseln. Konten werden mit `sudo useradd [-m] [-u UID] [-g GID] NAME` angelegt (nur root; UID/GID werden ab 1000 automatisch vergeben, GID entspricht standardmäßig der UID, `-m` erstellt `/home/NAME` mit Modus `0700`); neue Konten sind gesperrt (`!`), bis mit `sudo passwd NAME` ein Passwort gesetzt wird. `passwd [USER]` ändert das eigene Passwort oder als root das jedes Kontos; ein Nicht-root-Benutzer muss beim Ändern eines bestehenden Passworts zuerst das aktuelle eingeben, und Passwörter müssen mindestens 4 Zeichen lang sein. `id [USER]`, `whoami`, `groups [USER]`, `who`, `users` und `logname` zeigen das aktive Konto oder schlagen ein lokales Konto nach. Benutzereinstellungen liegen unter `/config/<benutzername>` (`/config` ist `0755` `root:root`, jedes Benutzerverzeichnis gehört dem Benutzer mit `0700`, Dateien haben `0600`), darunter Auflösung (`res`), UI-Skalierung (`scale`, `scale [auto|50..400|0.5..4.0]`), Desktop-Hintergrund (`wallpaper`), Shell-Aliase (`aliases`, eine `name=command`-Zeile pro Alias), Shell-Verlauf (`history`) und interne Terminal-Zwischenablage (`clipboard`); sie werden beim Start und nach `su` geladen, und die meisten lassen sich auch in der App `Settings` ändern. RSFS speichert pro Eintrag Unix-artige Berechtigungsbits und Eigentümer-/Gruppen-IDs (neue Dateien `0644`, neue Ordner `0755`, Eigentum des Erstellers; Wurzelverzeichnis `0755` `root:root`), setzt Lese-/Schreibbits für Eigentümer/Gruppe/Andere sowie Verzeichnis-Such-/Listen-/Erstellprüfungen bei Dateioperationen durch und lässt root diese Prüfungen umgehen. Eigentümer (oder root) können den Modus mit `chmod` ändern; nur root kann die Eigentümerschaft mit `chown`/`chgrp` ändern; `format`/`mkfs` erfordern ebenfalls root. Das ist ein Konto-Kontext im Kernel ohne Prozessisolation und keine Sicherheitsgrenze gegenüber Kernel-Code oder physischem Datenträgerzugriff.
 
 `grep` unterstützt grundlegende reguläre Ausdrücke (`.`, `*`, `^`, `$`) und gängige
 Optionen wie `-i`, `-v`, `-n`, `-c`, `-l`, `-F`, `-x` und `-w`. `tr` unterstützt
@@ -404,8 +423,9 @@ src/display.rs        # resolution presets/parser, VBE/SVGA/GOP backend selectio
 src/svga.rs           # VMware SVGA II PCI register/FIFO driver, SVGA_CMD_UPDATE presentation
 src/gop.rs            # UEFI GOP runtime SetMode (keeps Boot Services, swaps firmware tables/segments)
 src/fb.rs             # framebuffer text console (char grid, RGBX/BGRX, scrollback/selection) + GUI drawing/scaled blit + cursor, scale override, clipboard
-src/gui.rs            # desktop (status bar/shared window/dock), first-boot account wizard, app switching, click/drag/hover/resize event loop
+src/gui.rs            # desktop (status bar/shared window/dock), first-boot account wizard, app switching, click/drag/hover/resize/fullscreen event loop
 src/apps.rs           # built-in apps: Paint, Clock, System Monitor, Snake + shared drawing helpers
+src/settings_app.rs   # Settings control center (Appearance/Display/Aliases/About), wallpapers, resolution, scale, alias editing
 src/files_app.rs      # built-in Files app: RSFS folder browsing/rename/copy/move/delete
 src/canvas.rs         # offscreen canvas drawing primitives (line/circle/text/blit)
 src/interrupts.rs     # GDT/TSS/IDT, PIC/PIT/PS2 keyboard+mouse, exception/IRQ handlers, IRQ rearm after firmware calls
@@ -417,7 +437,7 @@ src/vbe.rs            # Bochs VBE DISPI arbitrary resolution runtime switching (
 src/cpu.rs            # CPUID probe (vendor/brand/features/hypervisor)
 src/ata.rs            # ATA PIO IDENTIFY probe + LBA28 multi-sector PIO (REP IN/OUTSW)/cache flush
 src/rsfs.rs           # RSFS filesystem (GPT discovery/format/mount, FAT/directory cache, paths/folders, permission/owner/group metadata, batch I/O, read/write/delete/df/fsck)
-src/config.rs         # per-user /config/<user> settings (res/scale/history/clipboard, 0700/0600, reload after su)
+src/config.rs         # per-user /config/<user> settings (res/scale/wallpaper/aliases/history/clipboard, 0700/0600, reload after su)
 src/users.rs          # accounts, first-boot setup, salted password hashes, current UID/GID, useradd/passwd/su helpers
 src/serial.rs         # COM1 16550 (inline asm in/out), polled input
 src/shell.rs          # line editor (Shell::feed) + command execution (history/Tab, pipes/redirection, grouped help, GUI button submit, scale/RSFS/account commands)

@@ -29,8 +29,8 @@ pub const BASE_W: usize = 1280;
 pub const BASE_H: usize = 800;
 const MAX_FONT_SCALE: usize = 12;
 const MAX_CURSOR_SCALE: usize = 6;
-/// Sum of label character counts across all 10 dock buttons in `gui.rs`.
-const DOCK_LABEL_CHARS: usize = 58;
+/// Sum of label character counts across all 11 dock buttons in `gui.rs`.
+const DOCK_LABEL_CHARS: usize = 66;
 /// Manual UI scale override in per-mille (0 = automatic based on resolution).
 static SCALE_OVERRIDE: AtomicI32 = AtomicI32::new(0);
 static RELAYOUT_PENDING: AtomicBool = AtomicBool::new(false);
@@ -90,8 +90,8 @@ fn font_scale_for(width: usize, height: usize) -> usize {
     let ui = if ov != 0 { ov } else { auto_scale_milli(width, height) };
     let min_scale = if ov != 0 { 1 } else { 2 };
     let mut s = ((2 * ui + 500) / 1000).clamp(min_scale, MAX_FONT_SCALE as i32) as usize;
-    // Ensure the 10-button dock always fits with minimum padding and gaps.
-    while s > 1 && DOCK_LABEL_CHARS * 8 * s + 178 > width.saturating_sub(16) {
+    // Ensure the 11-button dock always fits with minimum padding and gaps.
+    while s > 1 && DOCK_LABEL_CHARS * 8 * s + 200 > width.saturating_sub(16) {
         s -= 1;
     }
     s

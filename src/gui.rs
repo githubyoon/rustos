@@ -1,6 +1,7 @@
-//! Framebuffer desktop environment: status bar, app launcher dock and a
-//! draggable window that hosts built-in apps (Terminal, Paint, Clock,
-//! System Monitor, Snake).
+//! Framebuffer desktop environment: a modern top panel, adaptive app dock and
+//! a draggable window hosting built-in apps (Terminal, Files, Paint, Clock,
+//! System Monitor, Snake, Settings). Title-bar double-click and dragging a
+//! window up to the top edge enter fullscreen.
 //!
 //! Everything is painted straight into the GOP framebuffer (no compositor,
 //! no firmware calls after `ExitBootServices`). The apps render into an
@@ -11,7 +12,8 @@ use core::sync::atomic::Ordering;
 use alloc::string::String;
 
 use crate::apps::{
-    self, FilesState, MonitorState, PaintAction, PaintState, SnakeState, APP_H, APP_W,
+    self, FilesState, MonitorState, PaintAction, PaintState, SettingsAction, SettingsState,
+    SnakeState, APP_H, APP_W,
 };
 use crate::fb::{self, Frame};
 use crate::interrupts::{TICKS, TIMER_HZ};
@@ -29,20 +31,20 @@ const CLOSE_W: i32 = 34;
 const CLOSE_H: i32 = 26;
 
 // Palette (0xRRGGBB) — modern dark "midnight glass" look.
-const C_BAR: u32 = 0x0C1220;
-const C_DOCK: u32 = 0x0D1424;
-const C_BAR_LINE: u32 = 0x1E2A44;
-const C_TEXT: u32 = 0xF1F5FB;
-const C_DIM: u32 = 0x8B9BB4;
-const C_ACCENT: u32 = 0x4DA8FF;
+const C_BAR: u32 = 0x0B1220;
+const C_DOCK: u32 = 0x0E1626;
+const C_BAR_LINE: u32 = 0x1D2A42;
+const C_TEXT: u32 = 0xF4F7FC;
+const C_DIM: u32 = 0x91A1B9;
+const C_ACCENT: u32 = 0x5AAEFF;
 const C_WIN_BG: u32 = 0x0E1524;
-const C_WIN_BORDER: u32 = 0x2A3854;
-const C_TITLE: u32 = 0x131C2E;
-const C_TITLE_SEP: u32 = 0x1F2B44;
+const C_WIN_BORDER: u32 = 0x2C3C59;
+const C_TITLE: u32 = 0x121C2F;
+const C_TITLE_SEP: u32 = 0x1F2D46;
 const C_SHADOW: u32 = 0x03050A;
 const C_PANEL: u32 = 0x101828;
-const C_PANEL_BORDER: u32 = 0x253350;
-const C_PILL: u32 = 0x162036;
+const C_PANEL_BORDER: u32 = 0x293858;
+const C_PILL: u32 = 0x141F34;
 
 const C_BTN: u32 = 0x131C2E;
 const C_BTN_BORDER: u32 = 0x26344E;
@@ -55,10 +57,7 @@ const C_BTN_DANGER_TEXT: u32 = 0xF3B8C0;
 const C_BTN_DANGER_HOVER: u32 = 0x3D1B25;
 const C_BTN_DANGER_HOVER_BORDER: u32 = 0xE5525F;
 
-// Desktop wallpaper gradient endpoints.
-const C_WALL_TOP: u32 = 0x070B17;
-const C_WALL_MID: u32 = 0x0B1024;
-const C_WALL_BOTTOM: u32 = 0x14132C;
+// Vertical alignment of wallpaper gradient bands.
 const WALL_BAND: i32 = 6;
 
 const MODE_W: i32 = 11; // fixed width of the mouse-mode label in cells
@@ -79,6 +78,7 @@ enum AppKind {
     Clock,
     Monitor,
     Snake,
+    Settings,
 }
 
 impl AppKind {
@@ -92,6 +92,7 @@ impl AppKind {
             AppKind::Clock => "Clock - RustOS Time    ",
             AppKind::Monitor => "Monitor - RustOS System",
             AppKind::Snake => "Snake - RustOS Game    ",
+            AppKind::Settings => "Settings - RustOS      ",
         }
     }
 
@@ -104,6 +105,7 @@ impl AppKind {
             AppKind::Clock => 0xA78BFA,
             AppKind::Monitor => 0x34D399,
             AppKind::Snake => 0xA3E635,
+            AppKind::Settings => 0xE2E8F0,
         }
     }
 }
@@ -123,13 +125,14 @@ struct Btn {
     color: u32,
 }
 
-const BTNS: [Btn; 10] = [
+const BTNS: [Btn; 11] = [
     Btn { label: "Terminal", action: BtnAction::App(AppKind::Terminal), kind: 1, color: 0x38BDF8 },
     Btn { label: "Files", action: BtnAction::App(AppKind::Files), kind: 1, color: 0xFBBF24 },
     Btn { label: "Paint", action: BtnAction::App(AppKind::Paint), kind: 1, color: 0xF472B6 },
     Btn { label: "Clock", action: BtnAction::App(AppKind::Clock), kind: 1, color: 0xA78BFA },
     Btn { label: "Monitor", action: BtnAction::App(AppKind::Monitor), kind: 1, color: 0x34D399 },
     Btn { label: "Snake", action: BtnAction::App(AppKind::Snake), kind: 1, color: 0xA3E635 },
+    Btn { label: "Settings", action: BtnAction::App(AppKind::Settings), kind: 1, color: 0xE2E8F0 },
     Btn { label: "Help", action: BtnAction::Command("help"), kind: 0, color: 0x94A3B8 },
     Btn { label: "Clear", action: BtnAction::Command("clear"), kind: 0, color: 0x64748B },
     Btn { label: "Reboot", action: BtnAction::Command("reboot"), kind: 2, color: 0xFB7185 },
@@ -189,6 +192,8 @@ struct Gui {
     win_h: i32,
     normal_rect: (i32, i32, i32, i32),
     maximized: bool,
+    fullscreen: bool,
+    pre_fullscreen_max: bool,
     win_visible: bool,
 
     active_app: AppKind,
@@ -196,11 +201,14 @@ struct Gui {
     paint: PaintState,
     monitor: MonitorState,
     snake: SnakeState,
+    settings: SettingsState,
 
     dragging: bool,
     resizing: bool,
     drag_dx: i32,
     drag_dy: i32,
+    last_title_click_tick: u64,
+    last_title_click_pos: (i32, i32),
     hover_btn: i32,
     hover_min: bool,
     hover_max: bool,
@@ -213,6 +221,8 @@ struct Gui {
 
     clock_buf: [u8; 32],
     clock_len: usize,
+    wallpaper: usize,
+    user_uid: u32,
 }
 
 /// Fill the strips of rect `(cx,cy,cw,ch)` that lie outside inner rect
@@ -334,14 +344,12 @@ fn compute_layout(
     let min_pad = 8;
     let min_gap = 2;
     let side_margin = 16;
-    let dot = (cell * 3 / 8).max(4);
-    let icon_area = dot * 2; // indicator dot + gap before the label
     let mut widths = [0i32; BTNS.len()];
     let mut total;
     loop {
         total = 0;
         for i in 0..n {
-            widths[i] = BTNS[i].label.len() as i32 * cell + icon_area + pad * 2;
+            widths[i] = BTNS[i].label.len() as i32 * cell + pad * 2;
             total += widths[i];
         }
         total += gap * (n as i32 - 1);
@@ -428,16 +436,21 @@ impl Gui {
             win_h,
             normal_rect: (win_x, win_y, win_w, win_h),
             maximized: false,
+            fullscreen: false,
+            pre_fullscreen_max: false,
             win_visible: true,
             active_app: AppKind::Terminal,
             files: FilesState::new(),
             paint: PaintState::new(),
             monitor: MonitorState::new(),
             snake: SnakeState::new(ticks),
+            settings: SettingsState::new(),
             dragging: false,
             resizing: false,
             drag_dx: 0,
             drag_dy: 0,
+            last_title_click_tick: 0,
+            last_title_click_pos: (-1, -1),
             hover_btn: -1,
             hover_min: false,
             hover_max: false,
@@ -448,6 +461,8 @@ impl Gui {
             btn_w,
             clock_buf: [0; 32],
             clock_len: 0,
+            wallpaper: crate::config::wallpaper(),
+            user_uid: crate::users::current_uid(),
         };
         gui.refresh_clock();
         gui
@@ -509,6 +524,10 @@ impl Gui {
         self.win_h = win_h;
         self.normal_rect = (win_x, win_y, win_w, win_h);
         self.maximized = false;
+        self.fullscreen = false;
+        self.pre_fullscreen_max = false;
+        self.last_title_click_tick = 0;
+        self.last_title_click_pos = (-1, -1);
         self.dock_y = dock_y;
         self.btn_y = btn_y;
         self.btn_x = btn_x;
@@ -714,6 +733,69 @@ impl Gui {
         self.show_window();
     }
 
+    fn repaint_all(&self) {
+        let mut f = fb::frame();
+        self.paint(&mut f);
+        let (vx, vy, vw, vh) = self.viewport();
+        f.console_viewport(vx, vy, vw, vh);
+    }
+
+    fn enter_fullscreen(&mut self) {
+        if self.fullscreen || !self.win_visible {
+            return;
+        }
+        self.pre_fullscreen_max = self.maximized;
+        if !self.maximized {
+            self.normal_rect = (self.win_x, self.win_y, self.win_w, self.win_h);
+        }
+        self.maximized = false;
+        self.fullscreen = true;
+        self.dragging = false;
+        self.last_title_click_tick = 0;
+        self.last_title_click_pos = (-1, -1);
+        self.resizing = false;
+        self.hover_btn = -1;
+        self.hover_min = false;
+        self.hover_max = false;
+        self.hover_close = false;
+        self.win_x = 0;
+        self.win_y = 0;
+        self.win_w = self.w;
+        self.win_h = self.h;
+        self.repaint_all();
+    }
+
+    fn exit_fullscreen(&mut self) {
+        if !self.fullscreen {
+            return;
+        }
+        self.fullscreen = false;
+        if self.pre_fullscreen_max {
+            self.maximized = true;
+            self.win_x = self.win_pad;
+            self.win_y = self.topbar_h + self.win_pad;
+            self.win_w = (self.w - self.win_pad * 2).max(1);
+            self.win_h = (self.h - self.dock_h - self.win_y - self.win_pad).max(1);
+        } else {
+            self.maximized = false;
+            (self.win_x, self.win_y, self.win_w, self.win_h) = self.normal_rect;
+        }
+        self.pre_fullscreen_max = false;
+        self.hover_btn = -1;
+        self.hover_min = false;
+        self.hover_max = false;
+        self.hover_close = false;
+        self.repaint_all();
+    }
+
+    fn toggle_fullscreen(&mut self) {
+        if self.fullscreen {
+            self.exit_fullscreen();
+        } else {
+            self.enter_fullscreen();
+        }
+    }
+
     fn resize_to(&mut self, x: i32, y: i32) {
         let min_w = self.sp(480).min(self.w - self.win_pad * 2).max(1);
         let min_h = self.sp(220).min(self.h - self.topbar_h - self.dock_h - self.win_pad * 2).max(1);
@@ -742,7 +824,7 @@ impl Gui {
     }
 
     fn hit_button(&self, x: i32, y: i32) -> i32 {
-        if y < self.btn_y || y >= self.btn_y + self.btn_h {
+        if self.fullscreen || y < self.btn_y || y >= self.btn_y + self.btn_h {
             return -1;
         }
         for i in 0..BTNS.len() {
@@ -784,13 +866,14 @@ impl Gui {
     }
 
     fn wallpaper_color(&self, y: i32) -> u32 {
+        let pal = crate::config::WALLPAPER_PALETTES[crate::config::wallpaper()];
         let top = self.topbar_h;
         let bottom = (self.h - self.dock_h).max(top + 1);
         let mid = top + (bottom - top) * 42 / 100;
         if y <= mid {
-            lerp_rgb(C_WALL_TOP, C_WALL_MID, y - top, (mid - top).max(1))
+            lerp_rgb(pal[0], pal[1], y - top, (mid - top).max(1))
         } else {
-            lerp_rgb(C_WALL_MID, C_WALL_BOTTOM, y - mid, (bottom - mid).max(1))
+            lerp_rgb(pal[1], pal[2], y - mid, (bottom - mid).max(1))
         }
     }
 
@@ -812,8 +895,10 @@ impl Gui {
     fn paint(&self, f: &mut Frame) {
         self.paint_desktop(f);
         self.paint_window(f);
-        self.paint_topbar(f);
-        self.paint_dock(f);
+        if !self.fullscreen {
+            self.paint_topbar(f);
+            self.paint_dock(f);
+        }
     }
 
     fn hint_rect(&self) -> (i32, i32, i32, i32) {
@@ -996,13 +1081,12 @@ impl Gui {
         f.round_rect(x, y, w, self.btn_h, r, fill);
         f.round_outline(x, y, w, self.btn_h, r, self.outline_t.max(1), border);
         let dot = (self.cell * 3 / 8).max(4);
-        let gap = dot;
         let tw = b.label.len() as i32 * self.cell;
-        let content_w = dot + gap + tw;
-        let start = x + (w - content_w) / 2;
+        let side = ((w - tw) / 2).max(0);
+        let dot_x = x + (side - dot).max(0) / 2;
         let dy = y + (self.btn_h - dot) / 2;
-        f.round_rect(start, dy, dot, dot, dot / 2, b.color);
-        let tx = start + dot + gap;
+        f.round_rect(dot_x, dy, dot, dot, dot / 2, b.color);
+        let tx = x + (w - tw) / 2;
         let ty = y + (self.btn_h - self.cell) / 2;
         f.text(tx, ty, b.label, text);
     }
@@ -1015,6 +1099,7 @@ impl Gui {
             AppKind::Clock => apps::clock_render(),
             AppKind::Monitor => apps::monitor_render(&self.monitor),
             AppKind::Snake => apps::snake_render(&self.snake),
+            AppKind::Settings => apps::settings_render(&self.settings),
         }
     }
 
@@ -1058,20 +1143,35 @@ impl Gui {
             return;
         }
         let (x, y, w, h) = (self.win_x, self.win_y, self.win_w, self.win_h);
-        let r = self.sp(14).min(h / 2).min(w / 2).max(8);
+        let r = if self.fullscreen {
+            0
+        } else {
+            self.sp(14).min(h / 2).min(w / 2).max(8)
+        };
 
-        // Layered soft shadow contained within the window+shadow box.
-        f.round_rect(x + self.sp(4), y + self.sp(6), w, h, r, 0x05070D);
-        f.round_rect(x + self.sp(1), y + self.sp(2), w, h, r, C_SHADOW);
+        if !self.fullscreen {
+            // Layered soft shadow contained within the window+shadow box.
+            f.round_rect(x + self.sp(4), y + self.sp(6), w, h, r, 0x05070D);
+            f.round_rect(x + self.sp(1), y + self.sp(2), w, h, r, C_SHADOW);
+        }
 
         // Rounded body, then a rounded-top title bar.
-        f.round_rect(x, y, w, h, r, C_WIN_BG);
-        f.round_rect(x, y, w, self.title_h, r, C_TITLE);
-        f.rect(x, y + self.title_h - r, w, r, C_TITLE);
+        if self.fullscreen {
+            f.rect(x, y, w, h, C_WIN_BG);
+            f.rect(x, y, w, self.title_h, C_TITLE);
+        } else {
+            f.round_rect(x, y, w, h, r, C_WIN_BG);
+            f.round_rect(x, y, w, self.title_h, r, C_TITLE);
+            f.rect(x, y + self.title_h - r, w, r, C_TITLE);
+        }
         self.paint_title(f, false);
 
         let (ctrl_x, _, _, _) = self.min_rect();
-        let hint = "drag title bar to move";
+        let hint = if self.fullscreen {
+            "double-click title bar to exit fullscreen"
+        } else {
+            "double-click: fullscreen - drag up: fullscreen"
+        };
         let hint_w = hint.len() as i32 * self.cell;
         let gap = self.sp(16);
         let title_end = x + self.win_pad + self.sp(4)
@@ -1092,7 +1192,9 @@ impl Gui {
 
         self.paint_content(f);
 
-        f.round_outline(x, y, w, h, r, self.outline_t.max(1), C_WIN_BORDER);
+        if !self.fullscreen {
+            f.round_outline(x, y, w, h, r, self.outline_t.max(1), C_WIN_BORDER);
+        }
     }
 
     fn present_full(&self) {
@@ -1120,6 +1222,7 @@ impl Gui {
             AppKind::Files => apps::files_attach(&mut self.files),
             AppKind::Monitor => apps::monitor_attach(&mut self.monitor, ticks),
             AppKind::Snake => apps::snake_attach(&mut self.snake, ticks),
+            AppKind::Settings => apps::settings_activate(&mut self.settings),
             _ => {}
         }
         self.win_visible = true;
@@ -1147,6 +1250,9 @@ impl Gui {
     /// Fill the window area with wallpaper and show the desktop hint, without
     /// touching the rest of the screen.
     fn hide_window(&mut self) {
+        if self.fullscreen {
+            self.exit_fullscreen();
+        }
         let active_idx = app_button_index(self.active_app);
         self.win_visible = false;
         self.hover_min = false;
@@ -1184,6 +1290,7 @@ impl Gui {
             AppKind::Files => apps::files_attach(&mut self.files),
             AppKind::Monitor => apps::monitor_attach(&mut self.monitor, ticks),
             AppKind::Snake => apps::snake_attach(&mut self.snake, ticks),
+            AppKind::Settings => apps::settings_activate(&mut self.settings),
             _ => {}
         }
         self.prepare_app();
@@ -1236,6 +1343,9 @@ impl Gui {
 
     fn update_clock(&mut self) {
         self.refresh_clock();
+        if self.fullscreen {
+            return;
+        }
         let mut f = fb::frame();
         let (x, y) = self.clock_text_origin();
         // Opaque per-glyph draw inside the clock pill: seconds update in place.
@@ -1304,10 +1414,14 @@ impl Gui {
             return;
         }
         if self.win_visible && Self::hit_rect(x, y, self.max_rect()) {
-            self.toggle_maximize();
+            if self.fullscreen {
+                self.exit_fullscreen();
+            } else {
+                self.toggle_maximize();
+            }
             return;
         }
-        if self.win_visible && !self.maximized
+        if self.win_visible && !self.maximized && !self.fullscreen
             && x >= self.win_x + self.win_w - self.sp(18)
             && x < self.win_x + self.win_w
             && y >= self.win_y + self.win_h - self.sp(18)
@@ -1343,19 +1457,31 @@ impl Gui {
             return;
         }
 
-        // Start dragging when the title bar is pressed.
-        if self.win_visible && !Self::hit_rect(x, y, self.close_rect())
-            && !Self::hit_rect(x, y, self.max_rect())
-            && !Self::hit_rect(x, y, self.min_rect())
-            && !self.maximized
+        // Title bar: double-click toggles fullscreen; a single press starts
+        // dragging (unless the window is maximized or fullscreen).
+        let on_title = self.win_visible
             && x >= self.win_x
             && x < self.win_x + self.win_w
             && y >= self.win_y
-            && y < self.win_y + self.title_h
-        {
-            self.dragging = true;
-            self.drag_dx = x - self.win_x;
-            self.drag_dy = y - self.win_y;
+            && y < self.win_y + self.title_h;
+        if on_title {
+            let now = TICKS.load(Ordering::Relaxed);
+            let double = self.last_title_click_pos.0 >= 0
+                && now.saturating_sub(self.last_title_click_tick) <= (TIMER_HZ / 2).max(1)
+                && (x - self.last_title_click_pos.0).abs() <= self.sp(12)
+                && (y - self.last_title_click_pos.1).abs() <= self.sp(12);
+            if double {
+                self.last_title_click_pos = (-1, -1);
+                self.toggle_fullscreen();
+            } else {
+                self.last_title_click_tick = now;
+                self.last_title_click_pos = (x, y);
+                if !self.maximized && !self.fullscreen {
+                    self.dragging = true;
+                    self.drag_dx = x - self.win_x;
+                    self.drag_dy = y - self.win_y;
+                }
+            }
             return;
         }
 
@@ -1391,6 +1517,10 @@ impl Gui {
                         self.present_full();
                     }
                 }
+                AppKind::Settings => {
+                    let action = apps::settings_press(&mut self.settings, lx, ly);
+                    self.after_settings_action(action, shell);
+                }
                 _ => {}
             }
         }
@@ -1410,12 +1540,55 @@ impl Gui {
         apps::paint_release(&mut self.paint);
     }
 
+    fn after_settings_action(&mut self, action: SettingsAction, shell: &mut Shell) {
+        match action {
+            SettingsAction::None => {
+                apps::settings_render(&self.settings);
+                if self.win_visible && self.active_app == AppKind::Settings {
+                    self.present_full();
+                }
+            }
+            SettingsAction::Wallpaper => {
+                self.wallpaper = crate::config::wallpaper();
+                apps::settings_render(&self.settings);
+                self.repaint_all();
+            }
+            SettingsAction::Relayout => {}
+            SettingsAction::OpenTerminal => {
+                if self.win_visible {
+                    self.switch_to(AppKind::Terminal);
+                } else {
+                    self.active_app = AppKind::Terminal;
+                    self.show_window();
+                }
+            }
+            SettingsAction::Run(cmd) => {
+                if self.win_visible {
+                    self.switch_to(AppKind::Terminal);
+                } else {
+                    self.active_app = AppKind::Terminal;
+                    self.show_window();
+                }
+                shell.submit(cmd);
+            }
+        }
+    }
+
     fn drag_to(&mut self, x: i32, y: i32) {
         if self.resizing {
             self.resize_to(x, y);
             return;
         }
         if !self.dragging {
+            return;
+        }
+        if y <= self.topbar_h + self.sp(6) {
+            // Restore the pre-drag window rect so leaving fullscreen returns
+            // to where the drag started, not the top-clamped drag position.
+            if !self.maximized {
+                (self.win_x, self.win_y, self.win_w, self.win_h) = self.normal_rect;
+            }
+            self.enter_fullscreen();
             return;
         }
         let min_x = self.win_pad;
@@ -1569,6 +1742,11 @@ pub fn first_boot_setup() {
 pub fn run(shell: &mut Shell) -> ! {
     let (w, h) = fb::screen_size();
     let mut gui = Gui::new(w, h);
+    // `gui::init()` painted the boot desktop before the shell reloaded the
+    // active user's saved settings (wallpaper, scale, ...). Repaint once now
+    // so persisted appearance is visible immediately on the first frame.
+    gui.prepare_app();
+    gui.repaint_all();
     gui.update_mouse_mode();
 
     let mut prev_left = mouse::BUTTONS.load(Ordering::Relaxed) & 1 != 0;
@@ -1576,6 +1754,18 @@ pub fn run(shell: &mut Shell) -> ! {
     let mut last_second = u64::MAX;
 
     loop {
+        let active_wp = crate::config::wallpaper();
+        let active_uid = crate::users::current_uid();
+        if gui.wallpaper != active_wp || gui.user_uid != active_uid {
+            if gui.user_uid != active_uid && gui.active_app == AppKind::Settings {
+                apps::settings_activate(&mut gui.settings);
+            }
+            gui.wallpaper = active_wp;
+            gui.user_uid = active_uid;
+            gui.prepare_app();
+            gui.repaint_all();
+        }
+
         // Apply a queued runtime resolution switch between frames.
         if let Some((rw, rh)) = crate::display::take_request() {
             let _ = fb::take_relayout_request();
@@ -1673,6 +1863,9 @@ pub fn run(shell: &mut Shell) -> ! {
                     apps::snake_render(&gui.snake);
                     gui.present_full();
                 }
+            } else if gui.win_visible && gui.active_app == AppKind::Settings {
+                let action = apps::settings_key(&mut gui.settings, c);
+                gui.after_settings_action(action, shell);
             } else {
                 shell.feed(c);
             }

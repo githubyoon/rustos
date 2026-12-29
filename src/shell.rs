@@ -1,6 +1,7 @@
 //! A tiny line-based kernel shell with command history and Tab completion.
 
 use alloc::string::String;
+use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use crate::interrupts::TIMER_HZ;
 use crate::keyboard::{KEY_DOWN, KEY_UP};
@@ -55,9 +56,252 @@ pub(crate) fn read_secret(prompt: &str) -> Option<String> {
 const LINE_MAX: usize = 512;
 const HISTORY_MAX: usize = 16;
 const TAB_WIDTH: usize = 4;
+const ALIAS_MAX: usize = 64;
+const ALIAS_NAME_MAX: usize = 32;
+const ALIAS_VALUE_MAX: usize = 256;
+
+/// A named command abbreviation persisted in `/config/<user>/aliases`.
+#[derive(Clone)]
+pub struct AliasEntry {
+    pub name: String,
+    pub value: String,
+}
+
+static ALIASES: Mutex<Vec<AliasEntry>> = Mutex::new(Vec::new());
+
+fn valid_alias_name(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    match bytes.next() {
+        Some(b) if b.is_ascii_alphabetic() || b == b'_' => {}
+        _ => return false,
+    }
+    name.len() <= ALIAS_NAME_MAX
+        && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-' || b == b'.')
+}
+
+/// Current aliases in definition order (used by Tab completion and Settings).
+pub fn alias_list() -> Vec<AliasEntry> {
+    ALIASES.lock().clone()
+}
+
+/// Reload aliases from the active user's `/config/<username>/aliases`.
+pub fn reload_aliases() {
+    let loaded = crate::config::load_aliases()
+        .into_iter()
+        .filter(|(name, value)| valid_alias_name(name) && value.len() <= ALIAS_VALUE_MAX)
+        .map(|(name, value)| AliasEntry { name, value })
+        .collect();
+    *ALIASES.lock() = loaded;
+}
+
+fn alias_lookup(name: &str) -> Option<String> {
+    ALIASES
+        .lock()
+        .iter()
+        .find(|e| e.name == name)
+        .map(|e| e.value.clone())
+}
+
+fn persist_aliases(list: &[AliasEntry]) -> bool {
+    let pairs: Vec<(String, String)> = list
+        .iter()
+        .map(|e| (e.name.clone(), e.value.clone()))
+        .collect();
+    crate::config::save_aliases(&pairs)
+}
+
+/// Define or replace an alias and persist it in the current user's config.
+pub fn alias_set(name: &str, value: &str) -> Result<(), &'static str> {
+    let name = name.trim();
+    let value = value.trim();
+    if !valid_alias_name(name) {
+        return Err("invalid alias name (start with a letter or _, then letters, digits, _ - .)");
+    }
+    if value.is_empty() {
+        return Err("alias value cannot be empty");
+    }
+    if value.len() > ALIAS_VALUE_MAX {
+        return Err("alias value is too long (maximum 256 bytes)");
+    }
+    if value.bytes().any(|b| b == b'\n' || b == b'\r') {
+        return Err("alias value must fit on one line");
+    }
+    let mut list = ALIASES.lock();
+    let previous = list.clone();
+    if let Some(entry) = list.iter_mut().find(|e| e.name == name) {
+        entry.value = String::from(value);
+    } else if list.len() >= ALIAS_MAX {
+        return Err("too many aliases (maximum 64)");
+    } else {
+        list.push(AliasEntry {
+            name: String::from(name),
+            value: String::from(value),
+        });
+    }
+    if !persist_aliases(&list) {
+        *list = previous;
+        return Err("cannot save /config/<user>/aliases");
+    }
+    Ok(())
+}
+
+/// Remove one alias and persist the updated list.
+pub fn alias_remove(name: &str) -> Result<(), &'static str> {
+    let mut list = ALIASES.lock();
+    let Some(pos) = list.iter().position(|e| e.name == name) else {
+        return Err("not found");
+    };
+    let previous = list.clone();
+    list.remove(pos);
+    if !persist_aliases(&list) {
+        *list = previous;
+        return Err("cannot save /config/<user>/aliases");
+    }
+    Ok(())
+}
+
+/// Remove every alias for the active user.
+pub fn alias_clear() -> Result<(), &'static str> {
+    let mut list = ALIASES.lock();
+    if list.is_empty() {
+        return Ok(());
+    }
+    let previous = list.clone();
+    list.clear();
+    if !persist_aliases(&list) {
+        *list = previous;
+        return Err("cannot save /config/<user>/aliases");
+    }
+    Ok(())
+}
+
+fn is_alias_token_end(b: u8) -> bool {
+    b.is_ascii_whitespace() || matches!(b, b';' | b'|' | b'<' | b'>')
+}
+
+fn split_first_token(s: &str) -> (&str, &str) {
+    let bytes = s.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() && !is_alias_token_end(bytes[i]) {
+        i += 1;
+    }
+    (&s[..i], &s[i..])
+}
+
+/// Resolve an alias word, following chained aliases while guarding against loops.
+fn expand_alias_word(name: &str) -> Option<String> {
+    let mut seen: Vec<String> = Vec::new();
+    let mut value = alias_lookup(name)?;
+    seen.push(String::from(name));
+    for _ in 0..15 {
+        let (head, tail) = split_first_token(value.trim_start());
+        if head.is_empty() || seen.iter().any(|seen_name| seen_name == head) {
+            break;
+        }
+        let Some(next) = alias_lookup(head) else { break; };
+        seen.push(String::from(head));
+        let mut merged = next;
+        merged.push_str(tail);
+        value = merged;
+    }
+    Some(value)
+}
+
+/// Expand aliases at command positions (start of line and after `;` or `|`).
+/// Quoted text, redirection targets, and arguments are left untouched.
+fn expand_aliases(line: &str) -> String {
+    let bytes = line.as_bytes();
+    let mut out = String::with_capacity(line.len() + 16);
+    let mut i = 0usize;
+    let mut quote = 0u8;
+    let mut expect_command = true;
+    while i < bytes.len() {
+        let c = bytes[i];
+        if quote != 0 {
+            if c == b'\\' && quote == b'"' && i + 1 < bytes.len() {
+                out.push(c as char);
+                out.push(bytes[i + 1] as char);
+                i += 2;
+                continue;
+            }
+            out.push(c as char);
+            i += 1;
+            if c == quote {
+                quote = 0;
+            }
+            continue;
+        }
+        if expect_command {
+            if c == b' ' || c == b'\t' {
+                out.push(c as char);
+                i += 1;
+                continue;
+            }
+            if c == b';' || c == b'|' {
+                out.push(c as char);
+                i += 1;
+                continue;
+            }
+            if c != b'<' && c != b'>' && c != b'\'' && c != b'"' && c != b'\\' {
+                let start = i;
+                while i < bytes.len() && !is_alias_token_end(bytes[i]) {
+                    i += 1;
+                }
+                let word = &line[start..i];
+                if let Some(expanded) = expand_alias_word(word) {
+                    out.push_str(&expanded);
+                } else {
+                    out.push_str(word);
+                }
+                expect_command = false;
+                continue;
+            }
+            expect_command = false;
+        }
+        match c {
+            b'\'' | b'"' => {
+                quote = c;
+                out.push(c as char);
+                i += 1;
+            }
+            b'\\' => {
+                out.push(c as char);
+                i += 1;
+                if i < bytes.len() {
+                    out.push(bytes[i] as char);
+                    i += 1;
+                }
+            }
+            b';' | b'|' => {
+                out.push(c as char);
+                i += 1;
+                expect_command = true;
+            }
+            _ => {
+                out.push(c as char);
+                i += 1;
+            }
+        }
+    }
+    out
+}
+
+fn clean_alias_value(s: &str) -> &str {
+    let t = s.trim();
+    let b = t.as_bytes();
+    if b.len() >= 2
+        && ((b[0] == b'\'' && b[b.len() - 1] == b'\'')
+            || (b[0] == b'"' && b[b.len() - 1] == b'"'))
+    {
+        &t[1..t.len() - 1]
+    } else {
+        t
+    }
+}
 
 /// Command names in alphabetical order (used for Tab completion).
-const COMMANDS: [&str; 39] = [
+const COMMANDS: [&str; 41] = [
+    "alias",
     "append",
     "cat",
     "cd",
@@ -96,6 +340,7 @@ const COMMANDS: [&str; 39] = [
     "ticks",
     "time",
     "touch",
+    "unalias",
     "uptime",
 ];
 
@@ -241,6 +486,8 @@ impl Shell {
         crate::config::ensure_current();
         self.load_history();
         crate::fb::load_clipboard();
+        reload_aliases();
+        crate::config::apply_saved_wallpaper();
         crate::config::apply_saved_scale();
         crate::config::apply_saved_res();
     }
@@ -472,6 +719,16 @@ fn handle_tab(buf: &mut [u8; LINE_MAX], len: &mut usize) {
             record_completion(cmd, &mut first, &mut n, &mut lcp);
         }
     }
+    let aliases = alias_list();
+    for entry in &aliases {
+        let name = entry.name.as_str();
+        if name.starts_with(prefix)
+            && !crate::coreutils::COMMAND_NAMES.contains(&name)
+            && !COMMANDS.contains(&name)
+        {
+            record_completion(name, &mut first, &mut n, &mut lcp);
+        }
+    }
     let Some(first) = first else {
         return;
     };
@@ -501,6 +758,15 @@ fn handle_tab(buf: &mut [u8; LINE_MAX], len: &mut usize) {
     for &cmd in COMMANDS.iter() {
         if cmd.starts_with(prefix) && !crate::coreutils::COMMAND_NAMES.contains(&cmd) {
             print_completion_candidate(cmd, &mut printed);
+        }
+    }
+    for entry in &aliases {
+        let name = entry.name.as_str();
+        if name.starts_with(prefix)
+            && !crate::coreutils::COMMAND_NAMES.contains(&name)
+            && !COMMANDS.contains(&name)
+        {
+            print_completion_candidate(name, &mut printed);
         }
     }
     kprint!("\n");
@@ -553,6 +819,8 @@ fn help_command(topic: &str) {
                 print_coreutils_group(group);
             }
             kprintln!("Shell features:");
+            kprintln!("  alias [NAME[=VALUE]]      list, show, or define a persistent alias");
+            kprintln!("  unalias NAME... | -a      remove alias(es); saved in /config/<user>/aliases");
             kprintln!("  command1 | command2       pipe command output");
             kprintln!("  command > FILE            replace an RSFS file");
             kprintln!("  command >> FILE           append to an RSFS file");
@@ -566,6 +834,8 @@ fn help_command(topic: &str) {
         }
         "shell" => {
             print_builtin_help();
+            kprintln!("  alias [NAME[=VALUE]]   list, show, or define an alias");
+            kprintln!("  unalias NAME... | -a   remove aliases (saved in /config/<user>/aliases)");
             kprintln!("  pipes   command output flows into the next command");
             kprintln!("  >, >>   write or append command output to an RSFS file");
             kprintln!("  <       read command input from an RSFS file");
@@ -597,6 +867,7 @@ fn print_builtin_help() {
     kprintln!("  cd PATH, pwd, ls [PATH], cat FILE, mkdir [-p] PATH, rm FILE, rmdir DIR");
     kprintln!("  cp SRC DST, mv SRC DST, touch FILE, stat FILE, df, fsck");
     kprintln!("  save FILE TEXT..., append FILE TEXT..., clear, echo TEXT, history");
+    kprintln!("  alias [NAME[=VALUE]], unalias NAME... | -a, settings (GUI dock)");
     kprintln!("  info, cpu, mem, memmap, disk, date, settime, time, res [WxH], scale [PCT|auto]");
     kprintln!("  uptime, ticks, sleep SECONDS, format, mkfs, reboot, shutdown, halt");
 }
@@ -756,6 +1027,13 @@ fn print_one_command(command: &str) {
         "settime" => kprintln!("settime YYYY-MM-DD HH:MM:SS  set the displayed system clock"),
         "res" | "resolution" => kprintln!("res [WIDTHxHEIGHT]  show or change display resolution"),
         "scale" => kprintln!("scale [auto | 50..400 | 0.5..4.0]  show or set UI scale (saved in /config/<user>/scale)"),
+        "alias" => {
+            kprintln!("alias [NAME[=VALUE]]  list, show, or define a shell alias");
+            kprintln!("  Example: alias ll='ls -l'   then run: ll /home");
+            kprintln!("  Aliases expand the first word of each command and are saved in");
+            kprintln!("  /config/<user>/aliases; arguments after the alias name are kept.");
+        }
+        "unalias" => kprintln!("unalias NAME... | -a  remove one or more aliases, or clear all aliases"),
         "save" => kprintln!("save FILE TEXT...  create a file; asks before replacing an existing file"),
         "append" => kprintln!("append FILE TEXT...  append text to an RSFS file"),
         "format" | "mkfs" => kprintln!("{}  format RSFS and erase its contents", command),
@@ -1100,7 +1378,8 @@ fn sudo_auth_is_valid(uid: u32) -> bool {
 }
 
 fn execute(line: &str, history: &History) {
-    for command in split_commands(line.trim()) {
+    let expanded = expand_aliases(line.trim());
+    for command in split_commands(expanded.trim()) {
         if command.is_empty() {
             continue;
         }
@@ -1165,6 +1444,57 @@ fn execute_single(line: &str, history: &History) {
     }
 
     match cmd {
+        "alias" => {
+            let arg = rest.trim();
+            if arg.is_empty() {
+                let list = alias_list();
+                if list.is_empty() {
+                    kprintln!("(no aliases)");
+                } else {
+                    for entry in list {
+                        kprintln!("alias {}='{}'", entry.name, entry.value);
+                    }
+                }
+            } else if let Some(eq) = arg.find('=') {
+                let name = arg[..eq].trim();
+                let value = clean_alias_value(&arg[eq + 1..]);
+                match alias_set(name, value) {
+                    Ok(()) => kprintln!("alias {}='{}'", name, value),
+                    Err(e) => kprintln!("alias: {}: {}", name, e),
+                }
+            } else if let Some(split) = arg.find(char::is_whitespace) {
+                let name = arg[..split].trim();
+                let value = clean_alias_value(&arg[split..]);
+                match alias_set(name, value) {
+                    Ok(()) => kprintln!("alias {}='{}'", name, value),
+                    Err(e) => kprintln!("alias: {}: {}", name, e),
+                }
+            } else {
+                match alias_list().into_iter().find(|entry| entry.name == arg) {
+                    Some(entry) => kprintln!("alias {}='{}'", entry.name, entry.value),
+                    None => kprintln!("alias: {}: not found", arg),
+                }
+            }
+        }
+        "unalias" => {
+            let arg = rest.trim();
+            if arg.is_empty() {
+                kprintln!("usage: unalias NAME... | -a");
+            } else if arg == "-a" {
+                match alias_clear() {
+                    Ok(()) => kprintln!("unalias: removed all aliases"),
+                    Err(e) => kprintln!("unalias: {}", e),
+                }
+            } else {
+                for name in arg.split_whitespace() {
+                    match alias_remove(name) {
+                        Ok(()) => kprintln!("removed alias {}", name),
+                        Err(e) if e == "not found" => kprintln!("unalias: {}: not found", name),
+                        Err(e) => kprintln!("unalias: {}: {}", name, e),
+                    }
+                }
+            }
+        }
         "help" => {
             help_command(rest);
         }
