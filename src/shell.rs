@@ -22,6 +22,8 @@ pub(crate) fn read_secret(prompt: &str) -> Option<String> {
     kprint!("{}", prompt);
     let mut secret = String::new();
     loop {
+        let poll_ticks = crate::interrupts::TICKS.load(Ordering::Relaxed);
+        crate::input::poll();
         if let Some(c) = crate::keyboard::pop().or_else(crate::serial::try_read) {
             match c {
                 b'\r' | b'\n' => {
@@ -49,7 +51,7 @@ pub(crate) fn read_secret(prompt: &str) -> Option<String> {
                 }
                 _ => {}
             }
-        } else {
+        } else if crate::interrupts::TICKS.load(Ordering::Relaxed) == poll_ticks {
             x86_64::instructions::interrupts::enable_and_hlt();
         }
     }
@@ -1520,7 +1522,7 @@ fn execute_single(line: &str, history: &History) {
             kprintln!(
                 "display     : {} runtime modes ({})",
                 crate::display::backend_name(),
-                if crate::display::keeps_boot_services() {
+                if crate::block::boot_services_alive() {
                     "UEFI Boot Services retained"
                 } else {
                     "UEFI Boot Services exited"
@@ -1544,6 +1546,25 @@ fn execute_single(line: &str, history: &History) {
                 );
             } else {
                 kprintln!("mouse mode  : PS/2 relative 3-byte packets (IRQ12)");
+            }
+            if crate::input::active() {
+                kprintln!(
+                    "usb input   : {} keyboard(s), {} mouse(s) via UEFI UsbIo sync polling",
+                    crate::input::keyboard_count(),
+                    crate::input::mouse_count()
+                );
+                kprintln!(
+                    "usb kbd     : {} reports, {} key event(s)",
+                    crate::input::USB_KB_REPORTS.load(Ordering::Relaxed),
+                    crate::input::USB_KB_KEYS.load(Ordering::Relaxed)
+                );
+                kprintln!(
+                    "usb mouse   : {} reports, {} move report(s)",
+                    crate::input::USB_MOUSE_REPORTS.load(Ordering::Relaxed),
+                    crate::input::USB_MOUSE_MOVES.load(Ordering::Relaxed)
+                );
+            } else {
+                kprintln!("usb input   : inactive (PS/2 or serial only)");
             }
             if let Some((cx, cy)) = crate::fb::cursor_pos() {
                 kprintln!("cursor      : ({}, {})", cx, cy);

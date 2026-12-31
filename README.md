@@ -149,8 +149,11 @@ UEFI (OVMF / real firmware) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/m
     UEFI Block I/O keeps Boot Services alive and is never called after
     `ExitBootServices()`; native ATA remains available on the Bochs VBE path
     that exits them. Native NVMe/AHCI/USB controller drivers are not
-    implemented, so support is limited to devices the firmware exposes through
-    UEFI Block I/O (USB HID keyboards are also not covered).
+    implemented, so storage support is limited to devices the firmware exposes
+    through UEFI Block I/O. USB input supports firmware-exposed HID boot
+    keyboards and mice through synchronous `EFI_USB_IO_PROTOCOL` polling while
+    Boot Services remain active; this path is experimental and depends on the
+    firmware's USB controller and HID protocol implementation.
   - Caches the directory entry table (32 KiB) and FAT in memory, so `ls`/`stat`/
     `cat` lookups do not touch the disk; file read/write/copy transfers contiguous
     blocks in multi-sector batches. Format/mount/FAT flush also batch contiguous

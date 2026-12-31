@@ -33,6 +33,7 @@ mod display;
 mod fb;
 mod gop;
 mod gui;
+mod input;
 mod interrupts;
 mod keyboard;
 mod mouse;
@@ -203,7 +204,13 @@ fn main() -> Status {
     block::init();
     rsfs::probe_storage();
     let storage_needs_bs = block::requires_boot_services();
-    let keep_boot_services = display::keeps_boot_services() || storage_needs_bs;
+    // Probe USB HID boot keyboards/mice while Boot Services are available.
+    // If any are present we keep Boot Services alive to poll them through
+    // EFI_USB_IO_PROTOCOL synchronously after our own interrupts take over.
+    let usb_input_devices = input::init();
+    let input_needs_bs = usb_input_devices > 0;
+    let keep_boot_services =
+        display::keeps_boot_services() || storage_needs_bs || input_needs_bs;
     let mem_map = if keep_boot_services {
         // The firmware watchdog must not reset a long-running desktop.
         let _ = boot::set_watchdog_timer(0, 0, None);
@@ -213,6 +220,11 @@ fn main() -> Status {
         if storage_needs_bs {
             serial_println!(
                 "[uefi] Boot Services kept alive for UEFI Block I/O storage"
+            );
+        }
+        if input_needs_bs {
+            serial_println!(
+                "[uefi] Boot Services kept alive for USB HID input polling"
             );
         }
         match boot::memory_map(MemoryType::LOADER_DATA) {
@@ -227,8 +239,9 @@ fn main() -> Status {
             "[uefi] {} backend: exiting boot services",
             display::backend_name()
         );
-        // Do not retain or call UEFI Block I/O after this boundary.
+        // Do not retain or call UEFI Block I/O or USB input after this boundary.
         block::on_boot_services_exit();
+        input::on_boot_services_exit();
         unsafe { boot::exit_boot_services(None) }
     };
     cpu_int::disable();
@@ -332,11 +345,20 @@ fn main() -> Status {
     interrupts::init();
 
     if keep_boot_services {
-        kprintln!(
-            "  [ok] UEFI boot: {} + {}, Boot Services retained",
-            display::backend_name(),
-            if storage_needs_bs { "UEFI Block I/O" } else { "native storage" }
-        );
+        let storage_label = if storage_needs_bs { "UEFI Block I/O" } else { "native storage" };
+        if input_needs_bs {
+            kprintln!(
+                "  [ok] UEFI boot: {} + {} + USB HID input, Boot Services retained",
+                display::backend_name(),
+                storage_label
+            );
+        } else {
+            kprintln!(
+                "  [ok] UEFI boot: {} + {}, Boot Services retained",
+                display::backend_name(),
+                storage_label
+            );
+        }
     } else {
         kprintln!(
             "  [ok] UEFI boot: {} initialized, ExitBootServices complete",
@@ -349,6 +371,13 @@ fn main() -> Status {
         kprintln!("  [ok] PS/2 keyboard IRQ1 + vmmouse absolute pointer IRQ12 enabled");
     } else {
         kprintln!("  [ok] PS/2 keyboard IRQ1 + mouse IRQ12 enabled");
+    }
+    if input::active() {
+        kprintln!(
+            "  [ok] USB HID input: {} keyboard(s), {} mouse(s) via UEFI UsbIo polling",
+            input::keyboard_count(),
+            input::mouse_count()
+        );
     }
     kprintln!(
         "  [ok] UEFI memory map: {} entries, {} MiB conventional",

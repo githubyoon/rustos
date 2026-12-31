@@ -1956,6 +1956,8 @@ pub fn first_boot_setup() {
     // console text instead of drawing it over the form fields.
     draw_first_boot(&fields, active, &message);
     loop {
+        let poll_ticks = TICKS.load(Ordering::Relaxed);
+        crate::input::poll();
         let key = keyboard::pop().or_else(crate::serial::try_read);
         if let Some(c) = key {
             message.clear();
@@ -1978,7 +1980,9 @@ pub fn first_boot_setup() {
             else if (0x20..0x7f).contains(&c) && fields[active].len() < 32 { fields[active].push(c as char); }
             draw_first_boot(&fields, active, &message);
         }
-        cpu_int::enable_and_hlt();
+        if TICKS.load(Ordering::Relaxed) == poll_ticks {
+            cpu_int::enable_and_hlt();
+        }
     }
 }
 
@@ -1999,6 +2003,8 @@ pub fn run(shell: &mut Shell) -> ! {
     let mut last_second = u64::MAX;
 
     loop {
+        let poll_ticks = TICKS.load(Ordering::Relaxed);
+        crate::input::poll();
         let active_wp = crate::config::wallpaper();
         let active_uid = crate::users::current_uid();
         if gui.wallpaper != active_wp || gui.user_uid != active_uid {
@@ -2221,6 +2227,8 @@ pub fn run(shell: &mut Shell) -> ! {
 
         let _ = fb::take_dirty();
         let _ = fb::present_if_dirty();
-        cpu_int::enable_and_hlt();
+        if TICKS.load(Ordering::Relaxed) == poll_ticks {
+            cpu_int::enable_and_hlt();
+        }
     }
 }

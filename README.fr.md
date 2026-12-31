@@ -156,7 +156,10 @@ UEFI (OVMF / real firmware) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/m
     et n'est jamais appelé après `ExitBootServices()` ; l'ATA natif reste disponible sur
     le chemin Bochs VBE qui les termine. Aucun pilote natif de contrôleur NVMe/AHCI/USB
     n'est implémenté : la prise en charge se limite aux périphériques exposés par le
-    micrologiciel via UEFI Block I/O (les claviers USB HID ne sont pas couverts non plus).
+    micrologiciel via UEFI Block I/O. L’entrée USB prend en charge les claviers et
+    souris HID boot exposés par le micrologiciel, avec un sondage synchrone de
+    `EFI_USB_IO_PROTOCOL` tant que Boot Services restent actifs. Cette voie est
+    expérimentale et dépend de l’implémentation USB et HID du micrologiciel.
   - Met en cache en mémoire la table des entrées de répertoire (32 Kio) et la FAT, donc les
     recherches `ls`/`stat`/`cat` ne touchent pas le disque ; la lecture/écriture/copie de
     fichiers transfère les blocs contigus par lots multisecteurs. Le formatage/montage/

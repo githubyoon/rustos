@@ -153,7 +153,10 @@ UEFI (OVMF / firmware real) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/m
     Boot Services activo y nunca se llama tras `ExitBootServices()`; el ATA nativo sigue
     disponible en la ruta Bochs VBE que los finaliza. No hay drivers nativos de controladora
     NVMe/AHCI/USB, así que el soporte se limita a dispositivos que el firmware expone como
-    UEFI Block I/O (tampoco se cubren teclados USB HID).
+    UEFI Block I/O. La entrada USB admite teclados y ratones HID boot expuestos por el
+    firmware mediante sondeo síncrono de `EFI_USB_IO_PROTOCOL` mientras Boot Services
+    siguen activos. Esta ruta es experimental y depende de la implementación del
+    controlador USB y del protocolo HID del firmware.
   - Cachea en memoria la tabla de entradas de directorio (32 KiB) y la FAT, por lo que las
     consultas de `ls`/`stat`/`cat` no tocan el disco; la lectura/escritura/copia de archivos
     transfiere bloques contiguos en lotes multisector. El formateo/montaje/volcado de FAT

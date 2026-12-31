@@ -130,8 +130,10 @@ UEFI (OVMF/실제 펌웨어) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/
     플러시, I/O 오류를 감지해 보고합니다. UEFI Block I/O는 Boot Services를 유지하며
     `ExitBootServices()` 이후에는 절대 호출하지 않습니다. 네이티브 ATA는 Boot Services를
     종료하는 Bochs VBE 경로에서 계속 사용할 수 있습니다. 네이티브 NVMe/AHCI/USB 컨트롤러
-    드라이버는 구현되지 않았으므로 펌웨어가 UEFI Block I/O로 노출하는 장치로 범위가
-    제한됩니다(USB HID 키보드도 지원하지 않음).
+    드라이버는 구현되지 않았으므로 저장장치 지원은 펌웨어가 UEFI Block I/O로 노출하는
+    장치로 제한됩니다. USB 입력은 Boot Services가 활성화된 동안 펌웨어가 노출한 HID 부트
+    키보드와 마우스를 `EFI_USB_IO_PROTOCOL` 동기 폴링으로 지원합니다. 이 경로는 실험적이며
+    USB 컨트롤러와 HID 프로토콜의 펌웨어 구현에 따라 동작이 달라질 수 있습니다.
   - 디렉터리 엔트리 테이블(32 KiB)과 FAT를 메모리에 캐시해 `ls`/`stat`/`cat` 조회 시
     디스크를 읽지 않으며, 파일 읽기/쓰기/복사는 연속 블록을 멀티섹터 배치로 전송합니다.
     포맷/마운트/FAT 플러시도 연속 섹터를 묶어 처리하고, `df`는 사용 블록 수를

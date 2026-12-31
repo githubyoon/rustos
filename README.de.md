@@ -149,7 +149,10 @@ UEFI (OVMF / real firmware) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/m
     `ExitBootServices()` nie aufgerufen; natives ATA bleibt auf dem Bochs-VBE-Pfad
     verfügbar, der Boot Services beendet. Native NVMe-/AHCI-/USB-Controllertreiber sind
     nicht implementiert; unterstützt werden nur Geräte, die die Firmware über UEFI Block I/O
-    exponiert (USB-HID-Tastaturen sind ebenfalls nicht abgedeckt).
+    exponiert. USB-Eingaben unterstützen von der Firmware exponierte HID-Boot-Tastaturen
+    und -Mäuse durch synchrones Polling über `EFI_USB_IO_PROTOCOL`, solange Boot Services
+    aktiv sind. Dieser Pfad ist experimentell und hängt von der USB-Controller- und
+    HID-Protokollimplementierung der Firmware ab.
   - Cacht die Verzeichniseintragstabelle (32 KiB) und die FAT im Speicher, sodass
     `ls`/`stat`/`cat`-Abfragen den Datenträger nicht berühren; Datei-Lese-/Schreib-/Kopier-
     zugriffe übertragen zusammenhängende Blöcke in Multisektor-Batches. Formatieren/Mounten/

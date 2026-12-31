@@ -114,7 +114,9 @@ UEFI (OVMF / 真实固件) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/ma
     写缓存刷新和 I/O 错误。UEFI Block I/O 会保持 Boot Services 存活，绝不在
     `ExitBootServices()` 后调用；在退出 Boot Services 的 Bochs VBE 路径上仍可使用
     原生 ATA。未实现原生 NVMe/AHCI/USB 控制器驱动，因此仅支持固件通过 UEFI
-    Block I/O 暴露的设备（也不支持 USB HID 键盘）。
+    Block I/O 暴露的设备。Boot Services 仍处于活动状态时，USB 输入通过同步轮询
+    `EFI_USB_IO_PROTOCOL` 支持固件暴露的 HID boot 键盘和鼠标。此路径仍属实验性，具体行为
+    取决于固件的 USB 控制器和 HID 协议实现。
   - 在内存中缓存目录项表 (32 KiB) 和 FAT，因此 `ls`/`stat`/`cat` 查询不访问磁盘；
     文件读/写/复制以多扇区批次传输连续块。格式化/挂载/FAT 刷新也批量处理连续扇区，
     `df` 增量跟踪已用块。保存/复制 1 MiB 的 `DRAW.BMP` 只需几十毫秒。

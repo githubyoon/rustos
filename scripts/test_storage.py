@@ -4,9 +4,9 @@
 Builds disposable GPT + FAT32 boot images and RSFS test volumes, then boots
 the current target/esp/EFI/BOOT/BOOTX64.EFI headlessly under QEMU/OVMF and
 drives the shell over COM1.  The tests cover legacy ATA PIO, UEFI Block I/O
-on NVMe/AHCI/USB, separate boot/data disks, 512-byte/2Kn/4Kn media, read-only
-CD-ROM, removable-media swaps, explicit format safety, I/O error injection,
-flush failures, and the ExitBootServices boundary.
+on NVMe/AHCI/USB, USB HID boot keyboard/mouse input, separate boot/data disks,
+512-byte/2Kn/4Kn media, read-only CD-ROM, removable-media swaps, explicit format
+safety, I/O error injection, flush failures, and the ExitBootServices boundary.
 
 The generated RSFS fixtures contain no account database or credentials; tests
 that need a shell without first-boot setup use an unformatted partition or a
@@ -942,6 +942,82 @@ def flush_error_injection(case: Path) -> None:
     require(data == b"ok", f"host RSFS verification after flush error failed: {data!r}", text)
 
 
+def usb_hid_input(case: Path) -> None:
+    """QEMU/OVMF USB HID boot keyboard + mouse through EFI_USB_IO_PROTOCOL."""
+    import re
+
+    efi = EFI.read_bytes()
+    boot = case / "bootonly.img"
+    boot.write_bytes(build_bootonly(efi))
+    session = QemuSession(
+        case,
+        ["-machine", "pc,i8042=off,vmport=off", "-device", "qemu-xhci,id=xhci"]
+        + disk_args(boot)
+        + [
+            "-device", "usb-kbd,bus=xhci.0,id=usb-kbd",
+            "-device", "usb-mouse,bus=xhci.0,id=usb-mouse",
+        ],
+        monitor=True,
+    )
+    try:
+        require(session.wait_prompt(25.0), "USB HID boot did not reach the shell prompt")
+        text = session.text()
+        require("[input] USB HID keyboard" in text, "USB keyboard not detected via UsbIo", text)
+        require("[input] USB HID mouse" in text, "USB mouse not detected via UsbIo", text)
+        require("USB HID input: 1 keyboard(s), 1 mouse(s)" in text,
+                "USB HID input was not activated", text)
+        require("USB HID input, Boot Services retained" in text,
+                "USB HID boot did not retain Boot Services", text)
+
+        session.run("info")
+        text = session.text()
+        require("UEFI Boot Services retained" in text,
+                "info did not report retained Boot Services", text)
+        require("kb irqs     : 0" in text, "PS/2 keyboard unexpectedly active", text)
+        cursor_before = re.findall(r"cursor\s+: \((\d+), (\d+)\)", text)
+        require(cursor_before, "initial cursor position missing from info", text)
+        x0, y0 = map(int, cursor_before[-1])
+
+        # Type the whole command through the emulated USB boot keyboard (no
+        # serial bytes) and let the shell execute it.
+        prompt_count = session.buf.count(b"$ ")
+        for key in ("i", "n", "f", "o", "ret"):
+            session.hmp(f"sendkey {key}")
+        require(session.pump_until(lambda: session.buf.count(b"$ ") > prompt_count, 12.0),
+                "USB keyboard input did not execute the command", session.text())
+        session.pump(0.2)
+        typed = session.text()
+        kbd = re.findall(r"usb kbd\s+: (\d+) reports, (\d+) key event\(s\)", typed)
+        require(kbd and int(kbd[-1][0]) > 0 and int(kbd[-1][1]) >= 5,
+                "USB keyboard reports/events were not counted", typed)
+
+        # Move the cursor with the emulated USB mouse and verify the relative
+        # delta through the shell's info output.
+        session.hmp("mouse_move 40 25")
+        session.pump(0.5)
+        session.run("info")
+        text = session.text()
+        cursor_after = re.findall(r"cursor\s+: \((\d+), (\d+)\)", text)
+        require(len(cursor_after) >= 2, "post-mouse cursor position missing", text)
+        x1, y1 = map(int, cursor_after[-1])
+        require((x1 - x0, y1 - y0) == (40, 25),
+                f"USB mouse delta mismatch: {(x1 - x0, y1 - y0)} != (40, 25)", text)
+        mouse = re.findall(r"usb mouse\s+: (\d+) reports, (\d+) move report\(s\)", text)
+        require(mouse and int(mouse[-1][0]) > 0 and int(mouse[-1][1]) > 0,
+                "USB mouse reports/moves were not counted", text)
+        require("kb irqs     : 0" in text and "0 irqs" in text,
+                "PS/2 input unexpectedly active during USB HID test", text)
+        session.run("shutdown", expect_prompt=False)
+        _, stderr = session.finish()
+        require("KVM" not in stderr, "unexpected QEMU failure", stderr)
+    except Exception:
+        try:
+            session.finish()
+        except Exception:
+            pass
+        raise
+
+
 TESTS = [
     ("legacy_ata_boundary", legacy_ata_boundary),
     ("missing_rsfs", missing_rsfs),
@@ -953,6 +1029,7 @@ TESTS = [
     ("removable_media_swap", removable_media_swap),
     ("io_error_injection", io_error_injection),
     ("flush_error_injection", flush_error_injection),
+    ("usb_hid_input", usb_hid_input),
 ]
 
 

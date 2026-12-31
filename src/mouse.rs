@@ -83,3 +83,30 @@ pub fn handle_byte(byte: u8) {
         crate::fb::move_cursor(dx, -dy);
     }
 }
+
+/// Feed one USB HID boot-protocol mouse report:
+///   byte 0: buttons (bit 0 left, bit 1 right, bit 2 middle)
+///   byte 1: signed 8-bit X displacement
+///   byte 2: signed 8-bit Y displacement (positive is downward)
+///   byte 3 (optional): signed wheel displacement
+/// Returns true when the report carried non-zero motion.
+pub fn feed_usb_mouse(report: &[u8]) -> bool {
+    if report.len() < 3 {
+        return false;
+    }
+    BUTTONS.store((report[0] & 0x07) as u64, Ordering::Relaxed);
+    let dx = report[1] as i8 as i32;
+    let dy = report[2] as i8 as i32;
+    if report.len() >= 4 {
+        let wheel = report[3] as i8 as i32;
+        if wheel != 0 {
+            record_wheel(wheel);
+        }
+    }
+    if dx != 0 || dy != 0 {
+        // USB HID mouse Y is positive downward, matching the framebuffer.
+        crate::fb::move_cursor(dx, dy);
+        return true;
+    }
+    false
+}
