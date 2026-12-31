@@ -23,11 +23,13 @@
 //! next block in the file.  The partition is located by scanning the GPT for
 //! the RSFS partition type GUID, so no hard-coded disk offset is needed.
 
+use alloc::format;
 use alloc::string::String;
+use alloc::vec;
 use alloc::vec::Vec;
 use spin::Mutex;
 
-use crate::ata;
+use crate::block::{self, BlockError};
 
 const BLOCK_SIZE: usize = 512;
 const MAX_BLOCKS: usize = 65536;
@@ -57,6 +59,9 @@ pub enum FsError {
     NoPartition,
     Io,
     NotMounted,
+    Unformatted,
+    ReadOnly,
+    MediaChanged,
     NoSpace,
     NotFound,
     DirectoryFull,
@@ -80,6 +85,11 @@ impl FsError {
             FsError::NoPartition => "RSFS partition not found in GPT",
             FsError::Io => "disk I/O error",
             FsError::NotMounted => "RSFS is not mounted",
+            FsError::Unformatted => {
+                "RSFS partition is not formatted (run 'format' as root to initialize it)"
+            }
+            FsError::ReadOnly => "block device is read-only",
+            FsError::MediaChanged => "removable media changed; run 'storage rescan'",
             FsError::NoSpace => "not enough free space",
             FsError::NotFound => "file not found",
             FsError::DirectoryFull => "directory is full",
@@ -140,7 +150,8 @@ pub struct FsStats {
 
 struct FsState {
     mounted: bool,
-    part_start: u32,
+    read_only: bool,
+    part_start: u64,
     total_blocks: u32,
     fat_start: u32,
     fat_blocks: u32,
@@ -163,6 +174,7 @@ impl FsState {
     const fn new() -> Self {
         FsState {
             mounted: false,
+            read_only: false,
             part_start: 0,
             total_blocks: 0,
             fat_start: 1,
@@ -182,6 +194,30 @@ impl FsState {
 }
 
 static FS: Mutex<FsState> = Mutex::new(FsState::new());
+static LAST_MOUNT_ERROR: Mutex<Option<FsError>> = Mutex::new(None);
+
+fn require_writable(st: &FsState) -> Result<(), FsError> {
+    if st.read_only {
+        Err(FsError::ReadOnly)
+    } else {
+        Ok(())
+    }
+}
+
+fn map_block_error(e: BlockError) -> FsError {
+    match e {
+        BlockError::NoDevice | BlockError::NoMedia | BlockError::BootServicesExited => {
+            FsError::NoDisk
+        }
+        BlockError::ReadOnly => FsError::ReadOnly,
+        BlockError::MediaChanged => FsError::MediaChanged,
+        _ => FsError::Io,
+    }
+}
+
+fn sector_error(e: BlockError) -> FsError {
+    map_block_error(e)
+}
 
 fn le_u16(b: &[u8]) -> u16 {
     u16::from_le_bytes([b[0], b[1]])
@@ -203,71 +239,106 @@ fn put_u32(b: &mut [u8], v: u32) {
     b[..4].copy_from_slice(&v.to_le_bytes());
 }
 
-fn read_raw(lba: u32, buf: &mut [u8; BLOCK_SIZE]) -> Result<(), FsError> {
-    if ata::read_sector(lba, buf) {
-        Ok(())
-    } else {
-        Err(FsError::Io)
-    }
+fn read_raw(lba: u64, buf: &mut [u8; BLOCK_SIZE]) -> Result<(), FsError> {
+    block::read_sector(lba, buf).map_err(map_block_error)
 }
 
-fn write_raw(lba: u32, buf: &[u8; BLOCK_SIZE]) -> Result<(), FsError> {
-    if ata::write_sector(lba, buf) {
-        Ok(())
-    } else {
-        Err(FsError::Io)
-    }
+fn write_raw(lba: u64, buf: &[u8; BLOCK_SIZE]) -> Result<(), FsError> {
+    block::write_sector(lba, buf).map_err(map_block_error)
 }
 
-/// Locate the RSFS partition in the GPT. Returns (start_lba, sectors).
-fn gpt_partition() -> Result<(u32, u32), FsError> {
-    let mut sec = [0u8; BLOCK_SIZE];
-    // Probe the boot disk with a read before touching GPT structures so a
-    // missing drive is reported as NoDisk rather than NoPartition.
-    if !ata::read_sector(0, &mut sec) {
+fn read_sectors_raw(lba: u64, buf: &mut [u8]) -> Result<(), FsError> {
+    block::read_sectors(lba, buf).map_err(map_block_error)
+}
+
+fn write_sectors_raw(lba: u64, buf: &[u8]) -> Result<(), FsError> {
+    block::write_sectors(lba, buf).map_err(map_block_error)
+}
+
+/// Locate the RSFS partition in the GPT of a specific block device.
+/// Returns (start in 512-byte abstract sectors, length in 512-byte sectors).
+///
+/// GPT LBAs are in the device's native logical-block units.  On 4Kn media the
+/// header is in logical block 1 (byte offset 4096); RSFS still addresses the
+/// partition in 512-byte units through the block layer adapter.
+fn gpt_partition_on(device_index: usize) -> Result<(u64, u32), FsError> {
+    let dev = block::device(device_index).ok_or(FsError::NoDisk)?;
+    if !dev.usable {
         return Err(FsError::NoDisk);
     }
-    read_raw(1, &mut sec)?;
-    if &sec[0..8] != b"EFI PART" {
+    let bs = dev.block_size as u64;
+    let ratio = dev.sectors512_per_block();
+    if bs < BLOCK_SIZE as u64 || bs % BLOCK_SIZE as u64 != 0 || ratio == 0 {
+        return Err(FsError::Corrupt);
+    }
+    let mut sec = [0u8; BLOCK_SIZE];
+    // Probe the selected device with a read before touching GPT structures so
+    // a missing drive is reported as NoDisk rather than NoPartition.
+    block::read_sectors_at(device_index, 0, &mut sec)
+        .map_err(sector_error)
+        .map_err(|e| if e == FsError::Io { FsError::NoDisk } else { e })?;
+    let mut header = vec![0u8; bs as usize];
+    block::read_sectors_at(device_index, ratio, &mut header).map_err(map_block_error)?;
+    if header.len() < 92 || &header[0..8] != b"EFI PART" {
         return Err(FsError::NoPartition);
     }
-    let entries_lba = le_u64(&sec[72..80]);
-    let count = le_u32(&sec[80..84]);
-    let esize = le_u32(&sec[84..88]);
-    if esize < 128 || esize > BLOCK_SIZE as u32 || count == 0 || count > 256 {
+    let entries_lba = le_u64(&header[72..80]);
+    let count = le_u32(&header[80..84]);
+    let esize = le_u32(&header[84..88]);
+    if esize < 128 || esize as u64 > bs || count == 0 || count > 256 {
         return Err(FsError::NoPartition);
     }
-    let mut cached_lba = u32::MAX;
+    let mut cached_lba = u64::MAX;
     let mut cached = [0u8; BLOCK_SIZE];
     for i in 0..count {
         let off = entries_lba
-            .checked_mul(BLOCK_SIZE as u64)
+            .checked_mul(bs)
             .and_then(|x| x.checked_add(i as u64 * esize as u64))
             .ok_or(FsError::NoPartition)?;
-        let lba = (off / BLOCK_SIZE as u64) as u32;
+        let lba = off / BLOCK_SIZE as u64;
         let within = (off % BLOCK_SIZE as u64) as usize;
         if lba != cached_lba {
-            read_raw(lba, &mut cached)?;
+            block::read_sectors_at(device_index, lba, &mut cached)
+                .map_err(map_block_error)?;
             cached_lba = lba;
         }
-        if within + 48 > BLOCK_SIZE {
-            continue;
+        let mut entry = [0u8; 48];
+        let first = (BLOCK_SIZE - within).min(entry.len());
+        entry[..first].copy_from_slice(&cached[within..within + first]);
+        if first < entry.len() {
+            let next = lba.checked_add(1).ok_or(FsError::Corrupt)?;
+            block::read_sectors_at(device_index, next, &mut cached)
+                .map_err(map_block_error)?;
+            cached_lba = next;
+            let copy_len = entry.len() - first;
+            entry[first..].copy_from_slice(&cached[..copy_len]);
         }
-        let e = &cached[within..within + 48];
-        if e[..16] == RSFS_PART_GUID {
-            let start = le_u64(&e[32..40]);
-            let end = le_u64(&e[40..48]);
-            if start == 0 || end < start || start > u32::MAX as u64 {
+        if entry[..16] == RSFS_PART_GUID {
+            let start_native = le_u64(&entry[32..40]);
+            let end_native = le_u64(&entry[40..48]);
+            if start_native == 0 || end_native < start_native {
                 return Err(FsError::Corrupt);
             }
-            let sectors = end - start + 1;
+            let start = start_native.checked_mul(ratio).ok_or(FsError::Corrupt)?;
+            let native_count = end_native
+                .checked_sub(start_native)
+                .and_then(|n| n.checked_add(1))
+                .ok_or(FsError::Corrupt)?;
+            let sectors = native_count
+                .checked_mul(ratio)
+                .ok_or(FsError::Corrupt)?;
             if sectors > u32::MAX as u64 {
                 return Err(FsError::Corrupt);
             }
-            return Ok((start as u32, sectors as u32));
+            return Ok((start, sectors as u32));
         }
     }
     Err(FsError::NoPartition)
+}
+
+fn gpt_partition() -> Result<(u64, u32), FsError> {
+    let index = block::selected_index().ok_or(FsError::NoDisk)?;
+    gpt_partition_on(index)
 }
 
 fn build_superblock(total_blocks: u32, fat_start: u32, fat_blocks: u32, data_start: u32) -> [u8; BLOCK_SIZE] {
@@ -306,7 +377,49 @@ fn layout_for(total_blocks: u32) -> Result<(u32, u32, u32, u32), FsError> {
     Ok((fat_start, fat_blocks as u32, dir_start, data_start))
 }
 
-fn format_locked(st: &mut FsState, part_start: u32, total_blocks: u32) -> Result<(), FsError> {
+fn parse_superblock(
+    sb: &[u8; BLOCK_SIZE],
+    total_blocks: u32,
+) -> Option<(u32, u32, u32, u32, u32, u32)> {
+    if &sb[0..4] != SB_MAGIC {
+        return None;
+    }
+    let version = le_u32(&sb[4..8]);
+    let block_size = le_u32(&sb[8..12]);
+    let sb_total = le_u32(&sb[12..16]);
+    let fat_start = le_u32(&sb[16..20]);
+    let fat_blocks = le_u32(&sb[20..24]);
+    let dir_start = le_u32(&sb[24..28]);
+    let dir_blocks = le_u32(&sb[28..32]);
+    let data_start = le_u32(&sb[32..36]);
+    let data_blocks = le_u32(&sb[36..40]);
+    let entry_size = le_u32(&sb[40..44]);
+    let (exp_fat_start, exp_fat_blocks, exp_dir_start, exp_data_start) =
+        layout_for(total_blocks).ok()?;
+    if version != SB_VERSION
+        || block_size != BLOCK_SIZE as u32
+        || sb_total != total_blocks
+        || fat_start != exp_fat_start
+        || fat_blocks != exp_fat_blocks
+        || dir_start != exp_dir_start
+        || dir_blocks != DIR_BLOCKS
+        || data_start != exp_data_start
+        || data_blocks != total_blocks.checked_sub(data_start)?
+        || entry_size != DIR_ENTRY_SIZE as u32
+    {
+        return None;
+    }
+    Some((
+        fat_start,
+        fat_blocks,
+        dir_start,
+        dir_blocks,
+        data_start,
+        data_blocks,
+    ))
+}
+
+fn format_locked(st: &mut FsState, part_start: u64, total_blocks: u32) -> Result<(), FsError> {
     let (fat_start, fat_blocks, dir_start, data_start) = layout_for(total_blocks)?;
     st.mounted = false;
     st.part_start = part_start;
@@ -328,34 +441,31 @@ fn format_locked(st: &mut FsState, part_start: u32, total_blocks: u32) -> Result
     let sb_lba = part_start.checked_add(0).ok_or(FsError::Corrupt)?;
     write_raw(sb_lba, &sb)?;
 
-    // Clear the FAT and directory regions in multi-sector PIO batches
-    // instead of issuing one disk command per 512-byte block.
+    // Clear the FAT and directory regions in multi-sector batches instead of
+    // issuing one disk command per 512-byte block.
     let zero = [0u8; IO_CHUNK * BLOCK_SIZE];
     let mut b = 1u32;
     while b < data_start {
         let n = ((data_start - b) as usize).min(IO_CHUNK);
-        let lba = part_start.checked_add(b).ok_or(FsError::Corrupt)?;
-        if !ata::write_sectors(lba, &zero[..n * BLOCK_SIZE]) {
-            return Err(FsError::Io);
-        }
+        let lba = part_start.checked_add(b as u64).ok_or(FsError::Corrupt)?;
+        write_sectors_raw(lba, &zero[..n * BLOCK_SIZE])?;
         b += n as u32;
     }
-    let _ = ata::flush_cache();
     st.mounted = true;
+    st.read_only = false;
     Ok(())
 }
 
-fn block_lba(st: &FsState, block: u32) -> Result<u32, FsError> {
+fn block_lba(st: &FsState, block: u32) -> Result<u64, FsError> {
     if block >= st.total_blocks {
         return Err(FsError::Corrupt);
     }
-    st.part_start.checked_add(block).ok_or(FsError::Corrupt)
+    st.part_start
+        .checked_add(block as u64)
+        .ok_or(FsError::Corrupt)
 }
 
-/// Mount the RSFS partition. A blank (unformatted) RSFS partition is
-/// formatted automatically. Calling mount on an already mounted filesystem
-/// is a no-op.
-pub fn mount() -> Result<(), FsError> {
+fn mount_inner() -> Result<(), FsError> {
     let mut st = FS.lock();
     if st.mounted {
         return Ok(());
@@ -366,35 +476,14 @@ pub fn mount() -> Result<(), FsError> {
     read_raw(sb_lba, &mut sb)?;
 
     if &sb[0..4] != SB_MAGIC {
-        return format_locked(&mut st, part_start, total_blocks);
+        // Never auto-format a physical/unknown volume.  Initializing a blank
+        // RSFS partition requires the explicit root `format`/`mkfs` command
+        // (the QEMU development image is pre-formatted by scripts/mkimg.py).
+        return Err(FsError::Unformatted);
     }
 
-    let version = le_u32(&sb[4..8]);
-    let block_size = le_u32(&sb[8..12]);
-    let sb_total = le_u32(&sb[12..16]);
-    let fat_start = le_u32(&sb[16..20]);
-    let fat_blocks = le_u32(&sb[20..24]);
-    let dir_start = le_u32(&sb[24..28]);
-    let dir_blocks = le_u32(&sb[28..32]);
-    let data_start = le_u32(&sb[32..36]);
-    let data_blocks = le_u32(&sb[36..40]);
-    let entry_size = le_u32(&sb[40..44]);
-    let (exp_fat_start, exp_fat_blocks, exp_dir_start, exp_data_start) =
-        layout_for(total_blocks)?;
-
-    if version != SB_VERSION
-        || block_size != BLOCK_SIZE as u32
-        || sb_total != total_blocks
-        || fat_start != exp_fat_start
-        || fat_blocks != exp_fat_blocks
-        || dir_start != exp_dir_start
-        || dir_blocks != DIR_BLOCKS
-        || data_start != exp_data_start
-        || data_blocks != total_blocks - data_start
-        || entry_size != DIR_ENTRY_SIZE as u32
-    {
-        return Err(FsError::Corrupt);
-    }
+    let (fat_start, fat_blocks, dir_start, dir_blocks, data_start, data_blocks) =
+        parse_superblock(&sb, total_blocks).ok_or(FsError::Corrupt)?;
 
     st.part_start = part_start;
     st.total_blocks = total_blocks;
@@ -410,15 +499,15 @@ pub fn mount() -> Result<(), FsError> {
     st.dirty.fill(0);
     st.cwd = 0;
 
+    st.read_only = block::selected_device().is_some_and(|d| d.read_only);
+
     // Load the FAT in contiguous multi-sector chunks.
     let mut buf = [0u8; IO_CHUNK * BLOCK_SIZE];
     let mut i = 0u32;
     while i < fat_blocks {
         let n = ((fat_blocks - i) as usize).min(IO_CHUNK);
         let lba = block_lba(&st, fat_start + i)?;
-        if !ata::read_sectors(lba, &mut buf[..n * BLOCK_SIZE]) {
-            return Err(FsError::Io);
-        }
+        read_sectors_raw(lba, &mut buf[..n * BLOCK_SIZE])?;
         for s in 0..n {
             let base = s * BLOCK_SIZE;
             let sector_idx = i as usize + s;
@@ -437,9 +526,7 @@ pub fn mount() -> Result<(), FsError> {
     if dir_len > DIR_BYTES {
         return Err(FsError::Corrupt);
     }
-    if !ata::read_sectors(dir_lba, &mut st.dir[..dir_len]) {
-        return Err(FsError::Io);
-    }
+    read_sectors_raw(dir_lba, &mut st.dir[..dir_len])?;
     for b in data_start..total_blocks {
         if st.fat[b as usize] != 0 {
             st.used_blocks += 1;
@@ -450,25 +537,180 @@ pub fn mount() -> Result<(), FsError> {
     Ok(())
 }
 
+fn update_selected_note() {
+    let info = {
+        let st = FS.lock();
+        if st.mounted {
+            Some((st.part_start, st.total_blocks))
+        } else {
+            None
+        }
+    };
+    if let (Some((start, total)), Some(index)) = (info, block::selected_index()) {
+        block::set_device_note(
+            index,
+            format!(
+                "RSFS v1 superblock at sector {} ({} sectors)",
+                start, total
+            ),
+        );
+    }
+}
+
+/// Mount the selected RSFS partition.  A blank or unrecognized partition is
+/// reported as `Unformatted` and is never rewritten automatically.
+pub fn mount() -> Result<(), FsError> {
+    let result = mount_inner();
+    {
+        let mut last = LAST_MOUNT_ERROR.lock();
+        *last = match result {
+            Ok(()) => None,
+            Err(e) => Some(e),
+        };
+    }
+    if result.is_ok() {
+        update_selected_note();
+    }
+    result
+}
+
+/// True when an RSFS volume is currently mounted.
+pub fn is_mounted() -> bool {
+    FS.lock().mounted
+}
+
 /// Boot-time helper: mount if possible, ignore errors (the shell reports
 /// them when a filesystem command is used).
 pub fn init() {
     let _ = mount();
 }
 
-/// Format the RSFS partition, erasing all files.
+/// Flush and detach the currently mounted RSFS volume (used before storage
+/// rescanning or selecting another device).
+pub fn unmount() -> Result<(), FsError> {
+    {
+        let mut st = FS.lock();
+        if !st.mounted {
+            return Ok(());
+        }
+        if !st.read_only {
+            flush_fat(&mut st)?;
+            block::flush().map_err(map_block_error)?;
+        }
+        st.mounted = false;
+        st.read_only = false;
+        st.dirty.fill(0);
+    }
+    *LAST_MOUNT_ERROR.lock() = None;
+    Ok(())
+}
+
+/// Read-only filesystem discovery used before deciding which device to mount
+/// and before boot services are released.  Sets per-device diagnostic notes
+/// and selects the best candidate: boot disk with a valid RSFS superblock,
+/// any disk with a valid RSFS superblock, then a boot/other disk with a GPT
+/// RSFS partition (left unformatted), then a boot/usable disk for reporting.
+pub fn probe_storage() -> Option<usize> {
+    let mut valid_boot = None;
+    let mut valid_any = None;
+    let mut part_boot = None;
+    let mut part_any = None;
+    let mut boot_usable = None;
+    let mut first_usable = None;
+    for d in block::devices() {
+        if !d.usable {
+            continue;
+        }
+        if first_usable.is_none() {
+            first_usable = Some(d.index);
+        }
+        if d.boot_device && boot_usable.is_none() {
+            boot_usable = Some(d.index);
+        }
+        let note;
+        match gpt_partition_on(d.index) {
+            Ok((start, sectors)) => {
+                let mut sb = [0u8; BLOCK_SIZE];
+                let valid = block::read_sectors_at(d.index, start, &mut sb).is_ok()
+                    && parse_superblock(&sb, sectors).is_some();
+                if valid {
+                    note = format!(
+                        "RSFS v1 superblock at sector {} ({} sectors)",
+                        start, sectors
+                    );
+                    if valid_any.is_none() {
+                        valid_any = Some(d.index);
+                    }
+                    if d.boot_device && valid_boot.is_none() {
+                        valid_boot = Some(d.index);
+                    }
+                } else {
+                    note = format!(
+                        "RSFS GPT partition at sector {} is not formatted (explicit 'format' required)",
+                        start
+                    );
+                    if part_any.is_none() {
+                        part_any = Some(d.index);
+                    }
+                    if d.boot_device && part_boot.is_none() {
+                        part_boot = Some(d.index);
+                    }
+                }
+            }
+            Err(FsError::NoPartition) => {
+                note = String::from("no RSFS GPT partition found");
+            }
+            Err(e) => {
+                note = format!("device read failed: {}", e.message());
+            }
+        }
+        block::set_device_note(d.index, note);
+    }
+    let chosen = valid_boot
+        .or(valid_any)
+        .or(part_boot)
+        .or(part_any)
+        .or(boot_usable)
+        .or(first_usable);
+    match chosen {
+        Some(index) => {
+            let _ = block::select_index(index);
+        }
+        None => block::clear_selection(),
+    }
+    chosen
+}
+
+/// Format the RSFS partition, erasing all files.  This is the explicit
+/// initialization path for a blank RSFS partition and requires root.
 pub fn format() -> Result<(), FsError> {
     if crate::users::current_uid() != 0 {
         return Err(FsError::PermissionDenied);
     }
-    let mut st = FS.lock();
-    let (start, total) = if st.mounted {
-        (st.part_start, st.total_blocks)
-    } else {
-        let p = gpt_partition()?;
-        p
-    };
-    format_locked(&mut st, start, total)
+    if block::selected_device().map_or(true, |d| d.read_only) {
+        return Err(FsError::ReadOnly);
+    }
+    let result = (|| {
+        let mut st = FS.lock();
+        let (start, total) = if st.mounted {
+            (st.part_start, st.total_blocks)
+        } else {
+            let p = gpt_partition()?;
+            p
+        };
+        format_locked(&mut st, start, total)
+    })();
+    {
+        let mut last = LAST_MOUNT_ERROR.lock();
+        *last = match result {
+            Ok(()) => None,
+            Err(e) => Some(e),
+        };
+    }
+    if result.is_ok() {
+        update_selected_note();
+    }
+    result
 }
 
 fn mark_dirty(st: &mut FsState, block: u32) {
@@ -479,6 +721,7 @@ fn mark_dirty(st: &mut FsState, block: u32) {
 }
 
 fn flush_fat(st: &mut FsState) -> Result<(), FsError> {
+    require_writable(st)?;
     let mut buf = [0u8; IO_CHUNK * BLOCK_SIZE];
     let mut sector = 0u32;
     while sector < st.fat_blocks {
@@ -507,9 +750,7 @@ fn flush_fat(st: &mut FsState) -> Result<(), FsError> {
             n += 1;
         }
         let lba = block_lba(st, st.fat_start + start)?;
-        if !ata::write_sectors(lba, &buf[..n * BLOCK_SIZE]) {
-            return Err(FsError::Io);
-        }
+        write_sectors_raw(lba, &buf[..n * BLOCK_SIZE])?;
         for s in start..start + n as u32 {
             st.dirty[(s / 64) as usize] &= !(1u64 << (s % 64));
         }
@@ -771,10 +1012,10 @@ fn write_entry_locked(st: &mut FsState, idx: usize, info: Option<&FileInfo>) -> 
         }
     }
     let lba = block_lba(st, block)?;
-    if !ata::write_sectors(lba, &st.dir[block_off..block_off + BLOCK_SIZE]) {
+    if let Err(e) = write_sectors_raw(lba, &st.dir[block_off..block_off + BLOCK_SIZE]) {
         // Keep the cache consistent with what is actually on disk.
         st.dir[block_off + off..block_off + off + DIR_ENTRY_SIZE].copy_from_slice(&old);
-        return Err(FsError::Io);
+        return Err(e);
     }
     Ok(())
 }
@@ -1017,7 +1258,7 @@ fn write_data_locked(st: &mut FsState, data: &[u8]) -> Result<u32, FsError> {
     let mut offset = 0usize;
     let mut buf = [0u8; IO_CHUNK * BLOCK_SIZE];
     let mut buf_count = 0usize;
-    let mut buf_lba = 0u32;
+    let mut buf_lba = 0u64;
 
     while offset < data.len() {
         let blk = match alloc_block(st) {
@@ -1043,10 +1284,10 @@ fn write_data_locked(st: &mut FsState, data: &[u8]) -> Result<u32, FsError> {
         };
 
         // Flush the current batch if the new block is not contiguous.
-        if buf_count > 0 && lba != buf_lba + buf_count as u32 {
-            if !ata::write_sectors(buf_lba, &buf[..buf_count * BLOCK_SIZE]) {
+        if buf_count > 0 && lba != buf_lba + buf_count as u64 {
+            if let Err(e) = write_sectors_raw(buf_lba, &buf[..buf_count * BLOCK_SIZE]) {
                 rollback_alloc(st, first);
-                return Err(FsError::Io);
+                return Err(e);
             }
             buf_count = 0;
         }
@@ -1064,16 +1305,18 @@ fn write_data_locked(st: &mut FsState, data: &[u8]) -> Result<u32, FsError> {
         buf_count += 1;
         offset += n;
         if buf_count == IO_CHUNK {
-            if !ata::write_sectors(buf_lba, &buf[..buf_count * BLOCK_SIZE]) {
+            if let Err(e) = write_sectors_raw(buf_lba, &buf[..buf_count * BLOCK_SIZE]) {
                 rollback_alloc(st, first);
-                return Err(FsError::Io);
+                return Err(e);
             }
             buf_count = 0;
         }
     }
-    if buf_count > 0 && !ata::write_sectors(buf_lba, &buf[..buf_count * BLOCK_SIZE]) {
-        rollback_alloc(st, first);
-        return Err(FsError::Io);
+    if buf_count > 0 {
+        if let Err(e) = write_sectors_raw(buf_lba, &buf[..buf_count * BLOCK_SIZE]) {
+            rollback_alloc(st, first);
+            return Err(e);
+        }
     }
     if let Err(e) = flush_fat(st) {
         rollback_alloc(st, first);
@@ -1100,6 +1343,7 @@ fn write_file_impl(path: &str, data: &[u8], kernel: bool) -> Result<(), FsError>
     if !st.mounted {
         return Err(FsError::NotMounted);
     }
+    require_writable(&st)?;
     let (parent, name_arr, name_len) = resolve_parent_locked(&st, path)?;
     if !kernel {
         require_parent_write_locked(&st, parent)?;
@@ -1162,7 +1406,6 @@ fn write_file_impl(path: &str, data: &[u8], kernel: bool) -> Result<(), FsError>
             }
         }
     }
-    let _ = ata::flush_cache();
     Ok(())
 }
 
@@ -1173,6 +1416,7 @@ pub fn touch(path: &str) -> Result<(), FsError> {
     if !st.mounted {
         return Err(FsError::NotMounted);
     }
+    require_writable(&st)?;
     let (year, month, day, hour, minute, second) = now_parts();
     match resolve_existing_locked(&st, path) {
         Ok((Some(idx), mut info)) => {
@@ -1216,7 +1460,6 @@ pub fn touch(path: &str) -> Result<(), FsError> {
         }
         Err(e) => return Err(e),
     }
-    let _ = ata::flush_cache();
     Ok(())
 }
 
@@ -1259,9 +1502,7 @@ fn read_file_locked<F: FnMut(&[u8])>(
             }
         }
         let lba = block_lba(st, run_start)?;
-        if !ata::read_sectors(lba, &mut buf[..run_len * BLOCK_SIZE]) {
-            return Err(FsError::Io);
-        }
+        read_sectors_raw(lba, &mut buf[..run_len * BLOCK_SIZE])?;
         for s in 0..run_len {
             let n = remaining.min(BLOCK_SIZE as u32) as usize;
             f(&buf[s * BLOCK_SIZE..s * BLOCK_SIZE + n]);
@@ -1324,6 +1565,7 @@ pub fn delete(path: &str) -> Result<(), FsError> {
     if !st.mounted {
         return Err(FsError::NotMounted);
     }
+    require_writable(&st)?;
     let (idx_opt, info) = resolve_existing_locked(&st, path)?;
     if info.is_dir {
         return Err(FsError::IsDirectory);
@@ -1337,7 +1579,6 @@ pub fn delete(path: &str) -> Result<(), FsError> {
         free_chain(&mut st, info.first_block)?;
         flush_fat(&mut st)?;
     }
-    let _ = ata::flush_cache();
     Ok(())
 }
 
@@ -1395,6 +1636,7 @@ fn mkdir_child_locked_impl(
     name_len: usize,
     kernel: bool,
 ) -> Result<u32, FsError> {
+    require_writable(st)?;
     if !dir_is_live_locked(st, parent) {
         return Err(FsError::NotDirectory);
     }
@@ -1425,7 +1667,6 @@ fn mkdir_child_locked_impl(
         gid: if kernel { 0 } else { crate::users::current_gid() },
     };
     write_entry_locked(st, idx, Some(&info))?;
-    let _ = ata::flush_cache();
     Ok(idx as u32 + 1)
 }
 
@@ -1505,6 +1746,7 @@ pub fn rmdir(path: &str) -> Result<(), FsError> {
     if !st.mounted {
         return Err(FsError::NotMounted);
     }
+    require_writable(&st)?;
     let (idx_opt, info) = resolve_existing_locked(&st, path)?;
     if !info.is_dir {
         return Err(FsError::NotDirectory);
@@ -1519,7 +1761,6 @@ pub fn rmdir(path: &str) -> Result<(), FsError> {
         return Err(FsError::DirectoryNotEmpty);
     }
     write_entry_locked(&mut st, idx, None)?;
-    let _ = ata::flush_cache();
     Ok(())
 }
 
@@ -1643,6 +1884,7 @@ pub fn rename(old: &str, new: &str) -> Result<(), FsError> {
     if !st.mounted {
         return Err(FsError::NotMounted);
     }
+    require_writable(&st)?;
     let (old_idx_opt, old_info) = resolve_existing_locked(&st, old)?;
     let old_idx = old_idx_opt.ok_or(FsError::Busy)?; // never move the root
     require_parent_write_locked(&st, old_info.parent)?;
@@ -1695,7 +1937,6 @@ pub fn rename(old: &str, new: &str) -> Result<(), FsError> {
     } else {
         write_entry_locked(&mut st, old_idx, Some(&updated))?;
     }
-    let _ = ata::flush_cache();
     Ok(())
 }
 
@@ -1722,6 +1963,7 @@ fn set_metadata_impl(
     if !st.mounted {
         return Err(FsError::NotMounted);
     }
+    require_writable(&st)?;
     let (idx_opt, mut info) = resolve_existing_locked(&st, path)?;
     if let Some(idx) = idx_opt {
         let actor = crate::users::current_uid();
@@ -1732,7 +1974,6 @@ fn set_metadata_impl(
         if let Some(u) = uid { info.uid = u; }
         if let Some(g) = gid { info.gid = g; }
         write_entry_locked(&mut st, idx, Some(&info))?;
-        let _ = ata::flush_cache();
         Ok(())
     } else {
         // The root directory has no on-disk entry to modify.
@@ -1749,6 +1990,7 @@ pub fn copy_file(src: &str, dst: &str) -> Result<(), FsError> {
     if !st.mounted {
         return Err(FsError::NotMounted);
     }
+    require_writable(&st)?;
     let (src_idx_opt, info) = resolve_existing_locked(&st, src)?;
     if info.is_dir {
         return Err(FsError::IsDirectory);
@@ -1807,9 +2049,9 @@ pub fn copy_file(src: &str, dst: &str) -> Result<(), FsError> {
                 return Err(e);
             }
         };
-        if !ata::read_sectors(src_lba, &mut in_buf[..run_len * BLOCK_SIZE]) {
+        if let Err(e) = read_sectors_raw(src_lba, &mut in_buf[..run_len * BLOCK_SIZE]) {
             rollback_alloc(&mut st, first_new);
-            return Err(FsError::Io);
+            return Err(e);
         }
 
         // Allocate the matching destination blocks, preserving chain order.
@@ -1846,9 +2088,9 @@ pub fn copy_file(src: &str, dst: &str) -> Result<(), FsError> {
                     return Err(e);
                 }
             };
-            if !ata::write_sectors(dst_lba, &in_buf[j * BLOCK_SIZE..(j + cnt) * BLOCK_SIZE]) {
+            if let Err(e) = write_sectors_raw(dst_lba, &in_buf[j * BLOCK_SIZE..(j + cnt) * BLOCK_SIZE]) {
                 rollback_alloc(&mut st, first_new);
-                return Err(FsError::Io);
+                return Err(e);
             }
             j += cnt;
         }
@@ -1914,7 +2156,6 @@ pub fn copy_file(src: &str, dst: &str) -> Result<(), FsError> {
             }
         }
     }
-    let _ = ata::flush_cache();
     Ok(())
 }
 
@@ -2079,7 +2320,9 @@ pub fn list<F: FnMut(&FileInfo)>(f: F) -> Result<u32, FsError> {
 pub fn stats() -> Result<FsStats, FsError> {
     let st = FS.lock();
     if !st.mounted {
-        return Err(FsError::NotMounted);
+        return Err(LAST_MOUNT_ERROR
+            .lock()
+            .unwrap_or(FsError::NotMounted));
     }
     let used = st.used_blocks;
     let mut files = 0u32;

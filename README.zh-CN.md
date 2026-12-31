@@ -29,7 +29,7 @@ UEFI (OVMF / 真实固件) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/ma
    ├─ 禁用本地 APIC、重映射 8259 PIC (0x20..0x2F)
    ├─ GDT/TSS + IDT (异常处理程序、IST 双重故障栈)
    ├─ PIT 100 Hz (IRQ0) + PS/2 键盘 (IRQ1) + PS/2 鼠标 / vmmouse (IRQ12)
-   ├─ 挂载 RSFS (RustOS File System) — 自动发现 GPT 分区，首次启动时格式化
+   ├─ 只读探测存储，扫描 GPT 查找 RSFS 分区并挂载（不会自动格式化）
    ├─ 缺少 /etc/passwd 时运行首次启动账户设置向导 (root 密码 + 第一个用户)
    ├─ 激活第一个用户 (UID 1000、/home/<名称>)，没有账户时使用 root
    └─ GUI 事件循环 + PS/2 键盘 / 串口 (COM1) shell
@@ -92,8 +92,8 @@ UEFI (OVMF / 真实固件) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/ma
     不会闪烁。在 VMware SVGA 上仅通过 `SVGA_CMD_UPDATE` 发送变化像素的包围盒，即使在
     4K/5K 下也能保持输入响应。
 - **RSFS 文件系统**：操作系统自己的文件系统。
-  - 在磁盘镜像的 GPT 中创建 `RustOS RSFS` 分区 (32 MiB)；内核扫描 GPT 条目找到它。
-    它与 FAT32 ESP 完全独立。
+  - 开发用磁盘镜像的 GPT 中包含 `RustOS RSFS` 分区 (32 MiB)；内核扫描每个可用
+    块设备的 GPT 条目来找到它。它与 FAT32 ESP 完全独立。
   - 磁盘布局：超级块 (`RSFS` 魔数/版本/布局) + 块链表格 (FAT 角色) + 共享目录项表
     (512 个 64 字节条目) + 数据块。每个条目存储名称/大小/修改时间/首数据块 (块链保存在
     FAT 表中)，加上标志 (`flags` 位于第 40 字节：bit 0 已使用，bit 1 文件夹)、父文件夹 ID
@@ -106,13 +106,22 @@ UEFI (OVMF / 真实固件) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/ma
     读写以及文件夹搜索/列表/创建检查使用所有者/组/其他位，root 可绕过这些检查。只有
     所有者或 root 可以 `chmod`，只有 root 可以更改所有权。`ls -l` 和 `stat` 显示存储的
     权限和 ID。`format`/`mkfs` 需要 root。
-  - 使用 ATA PIO LBA28 多扇区读写 (`REP INSW/OUTSW`，最多 16 扇区一批，关闭 IRQ
-    轮询)，每次文件操作刷新一次驱动器缓存。
+  - 存储层：`src/block.rs` 向 RSFS 提供 512 字节逻辑扇区，后端包括 UEFI Block I/O
+    (固件暴露的 NVMe、SATA/AHCI 和 USB 大容量存储) 与旧式 primary-master ATA PIO
+    (LBA28 多扇区 `REP INSW/OUTSW`，用于 QEMU/IDE 及退出 Boot Services 的路径)。
+    通过 512 字节适配器支持 512B/2Kn/4Kn 逻辑块设备；4Kn 介质的子块更新使用
+    读-改-写，RSFS v1 磁盘布局保持不变。检测并报告只读介质、可移动介质更换、
+    写缓存刷新和 I/O 错误。UEFI Block I/O 会保持 Boot Services 存活，绝不在
+    `ExitBootServices()` 后调用；在退出 Boot Services 的 Bochs VBE 路径上仍可使用
+    原生 ATA。未实现原生 NVMe/AHCI/USB 控制器驱动，因此仅支持固件通过 UEFI
+    Block I/O 暴露的设备（也不支持 USB HID 键盘）。
   - 在内存中缓存目录项表 (32 KiB) 和 FAT，因此 `ls`/`stat`/`cat` 查询不访问磁盘；
     文件读/写/复制以多扇区批次传输连续块。格式化/挂载/FAT 刷新也批量处理连续扇区，
     `df` 增量跟踪已用块。保存/复制 1 MiB 的 `DRAW.BMP` 只需几十毫秒。
-  - 首次启动时自动格式化空分区，之后启动时挂载以保留文件。用 `./build.sh` 重建镜像
-    会保留现有 RSFS 分区。
+  - 启动时以只读方式探测存储，扫描各设备的 GPT，并优先挂载启动磁盘上的有效 RSFS
+    卷（否则挂载其他有效 RSFS 卷）。QEMU 开发镜像生成器 (`scripts/mkimg.py`) 会显式
+    准备空的 RSFS 分区；空白或无法识别的物理卷保持不动，首次使用前必须由 root 显式
+    执行 `format`/`mkfs`。用 `./build.sh` 重建镜像会保留现有 RSFS 分区。
   - 路径使用 `/`，支持绝对 (`/a/b`) 和相对 (`a/b`)、`.`/`..`、前导/重复 `/`，最长
     127 字节。每个名称最多 32 字节；空格、`/`、`\`、控制字符以及 `.`/`..` 名称会被
     拒绝。
@@ -192,7 +201,8 @@ UEFI (OVMF / 真实固件) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/ma
   (行首以及 `;`/`|` 之后) 展开，支持带循环保护的链式别名、保留后续参数并参与 Tab 补全。
   别名按用户保存在 `/config/<user>/aliases`，启动时和 `su` 后加载。
 - **两种输入路径**：PS/2 键盘和 COM1 串口。
-- **硬件探测**：`cpu` (CPUID)、`disk` (主盘 ATA IDENTIFY)、`date` (CMOS RTC UTC)、
+- **硬件探测**：`cpu` (CPUID)、`disk`/`storage [list|rescan|select N]` (块设备、
+  后端/总线、扇区大小、容量、启动/数据角色、跳过原因、RSFS 选择)、`date` (CMOS RTC UTC)、
   `memmap` (详细 UEFI 内存映射)。RTC 在读取前后检查更新进行中 (UIP) 标志，并且只接受
   连续两次一致的快照，避免在分钟/秒边界的一次性错误读取。
 - **堆分配器**：2 MiB BSS 堆 (`linked_list_allocator`)。
@@ -215,6 +225,9 @@ UEFI (OVMF / 真实固件) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/ma
 # -> target/esp/EFI/BOOT/BOOTX64.EFI
 # -> target/rustos-efi.img  (GPT + FAT32 ESP + RSFS 分区，67 MiB)
 ```
+
+存储测试 (QEMU/OVMF 矩阵)：`python3 scripts/test_storage.py [TEST ...]`
+— `python3 scripts/test_storage.py --list` 可列出测试用例。
 
 ### VMware 包 / UEFI 启动 ISO
 
@@ -277,7 +290,8 @@ X11/XWayland (`GDK_BACKEND=x11`) 上打开 GTK 窗口；vmmouse 以绝对坐标�
 | `mem` | UEFI 内存映射摘要 |
 | `memmap` | 详细 UEFI 内存映射 (基址/页数/大小/类型) |
 | `cpu` | CPUID 厂商/品牌/family/model/特性/虚拟机监控器 |
-| `disk` | ATA IDENTIFY (主盘：型号/序列号/扇区/LBA48/DMA) |
+| `disk` | 显示块设备诊断信息（后端/总线、型号、容量、块大小、角色、跳过/RSFS 状态） |
+| `storage [list\|rescan\|select N]` | 显示存储报告、可移动介质更换后重新扫描，或选择设备 N |
 | `date` | 当前 CMOS RTC 时间 (UTC) |
 | `date set YYYY-MM-DD HH:MM:SS` | 设置 CMOS RTC 时间 (允许只用 `HH:MM:SS`) |
 | `settime YYYY-MM-DD HH:MM:SS` | 设置时钟 (与 `date set` 相同) |
@@ -378,8 +392,9 @@ src/vmmouse.rs        # QEMU vmmouse 绝对坐标指针驱动 (sysv64 ABI)
 src/rtc.rs            # CMOS RTC 读取/设置 (UIP 检查 + 连续快照验证，BCD/12/24 小时)
 src/vbe.rs            # Bochs VBE DISPI 任意分辨率运行时切换 (VRAM/对齐检查，失败时恢复)
 src/cpu.rs            # CPUID 探测 (厂商/品牌/特性/虚拟机监控器)
-src/ata.rs            # ATA PIO IDENTIFY 探测 + LBA28 多扇区 PIO (REP IN/OUTSW)/缓存刷新
-src/rsfs.rs           # RSFS 文件系统 (GPT 发现/格式化/挂载、FAT/目录缓存、路径/文件夹、权限/所有者/组元数据、批量 I/O、读/写/删除/df/fsck)
+src/block.rs          # 512 字节块层：UEFI Block I/O + ATA PIO 后端、4Kn RMW 适配器、诊断
+src/ata.rs            # 旧式 primary-master ATA PIO 后端 (LBA28 多扇区 PIO、缓存刷新)
+src/rsfs.rs           # RSFS 文件系统 (GPT 发现/只读探测/格式化/挂载、FAT/目录缓存、路径/文件夹、权限/所有者/组元数据、批量 I/O、读/写/删除/df/fsck)
 src/config.rs         # 按用户的 /config/<user> 设置 (res/scale/wallpaper/aliases/history/clipboard，0700/0600，su 后重新加载)
 src/users.rs          # 账户、首次启动设置、加盐密码哈希、当前 UID/GID、useradd/passwd/su 辅助函数
 src/serial.rs         # COM1 16550 (内联 asm in/out)、轮询输入
@@ -392,7 +407,8 @@ src/coreutils/hashes.rs # extended hashes/encodings (sha224/384/512sum, b2sum, s
 src/coreutils/extra.rs # arch, chmod/chown/chgrp/chcon, install, kill, link/ln, mkfifo/mknod, nice, numfmt, ...
 src/coreutils/more.rs  # csplit, fmt, pr, ptx, tsort
 src/allocator.rs      # 2 MiB 静态堆
-scripts/mkimg.py      # GPT + FAT32 ESP + RSFS 分区镜像生成器 (无需外部工具)
+scripts/mkimg.py      # GPT + FAT32 ESP + 显式空白 RSFS 分区镜像生成器 (无需外部工具)
+scripts/test_storage.py # QEMU/OVMF 存储测试矩阵 (ATA/NVMe/AHCI/USB、512B/4Kn、错误、Boot Services)
 scripts/mkvmware.sh   # 生成 VMware VMDK + VMX + 启动 ISO 包
 scripts/mkefiiso.py   # FAT16 El Torito EFI 启动 ISO 生成器 (修补平台 ID)
 build.sh / run.sh / run-gui.sh

@@ -33,7 +33,7 @@ UEFI (OVMF / firmware real) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/m
    ├─ disable local APIC, remap 8259 PIC (0x20..0x2F)
    ├─ GDT/TSS + IDT (exception handlers, IST double-fault stack)
    ├─ PIT 100 Hz (IRQ0) + PS/2 keyboard (IRQ1) + PS/2 mouse / vmmouse (IRQ12)
-   ├─ mount RSFS (RustOS File System) — auto-discovers GPT partition, formats on first boot
+   ├─ sondea el almacenamiento en solo lectura, busca una partición RSFS en la GPT y la monta (sin autoformateo)
    ├─ first-boot account wizard when /etc/passwd is absent (root password + first user)
    ├─ activate the first user (UID 1000, /home/<name>), or root if no user exists
    └─ GUI event loop + PS/2 keyboard / serial (COM1) shell
@@ -121,8 +121,9 @@ UEFI (OVMF / firmware real) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/m
     píxeles cambiados mediante `SVGA_CMD_UPDATE`, manteniendo la entrada receptiva incluso a
     4K/5K.
 - **Sistema de archivos RSFS**: el sistema de archivos propio del SO.
-  - Crea una partición `RustOS RSFS` (32 MiB) en la GPT de la imagen de disco; el kernel
-    escanea las entradas GPT para encontrarla. Está completamente separada del ESP FAT32.
+  - La imagen de disco de desarrollo incluye una partición `RustOS RSFS` (32 MiB) en su
+    GPT; el kernel escanea las entradas GPT de cada dispositivo de bloques utilizable para
+    encontrarla. Está completamente separada del ESP FAT32.
   - Diseño en disco: superbloque (magia/versión/diseño `RSFS`) + tabla de cadena de bloques
     (papel FAT) + tabla compartida de entradas de directorio (512 entradas de 64 bytes) +
     bloques de datos. Cada entrada almacena nombre/tamaño/mtime/primer bloque de datos (la
@@ -141,17 +142,29 @@ UEFI (OVMF / firmware real) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/m
     los bits de propietario/grupo/otros, y root las omite. Solo el propietario o root puede
     `chmod`, y solo root puede cambiar la propiedad. `ls -l` y `stat` muestran los permisos e
     IDs guardados. `format`/`mkfs` requieren root.
-  - Usa lecturas/escrituras multisector ATA PIO LBA28 (`REP INSW/OUTSW`, lotes de hasta 16
-    sectores, sondeo con IRQ deshabilitadas), vaciando la caché de la unidad una vez por
-    operación de archivo.
+  - Capa de almacenamiento: `src/block.rs` expone sectores lógicos de 512 bytes a RSFS
+    con dos backends: UEFI Block I/O (NVMe, SATA/AHCI y almacenamiento USB expuestos por
+    el firmware) y ATA PIO legacy del maestro primario (LBA28 multisector
+    `REP INSW/OUTSW`, para QEMU/IDE y rutas que salen de Boot Services). Los dispositivos
+    de bloque lógico de 512 bytes, 2Kn y 4Kn se admiten mediante un adaptador de 512 bytes;
+    los medios 4Kn usan lectura-modificación-escritura para actualizaciones parciales sin
+    cambiar el diseño RSFS v1. Se detectan y notifican medios de solo lectura, cambios de
+    medio extraíble, vaciado de caché de escritura y errores de E/S. UEFI Block I/O mantiene
+    Boot Services activo y nunca se llama tras `ExitBootServices()`; el ATA nativo sigue
+    disponible en la ruta Bochs VBE que los finaliza. No hay drivers nativos de controladora
+    NVMe/AHCI/USB, así que el soporte se limita a dispositivos que el firmware expone como
+    UEFI Block I/O (tampoco se cubren teclados USB HID).
   - Cachea en memoria la tabla de entradas de directorio (32 KiB) y la FAT, por lo que las
     consultas de `ls`/`stat`/`cat` no tocan el disco; la lectura/escritura/copia de archivos
     transfiere bloques contiguos en lotes multisector. El formateo/montaje/volcado de FAT
     también agrupa sectores contiguos, y `df` sigue los bloques usados de forma incremental.
     Guardar/copiar un `DRAW.BMP` de 1 MiB tarda solo decenas de milisegundos.
-  - Formatea automáticamente una partición vacía en el primer arranque y la monta en
-    arranques posteriores para conservar los archivos. Recrear la imagen con `./build.sh`
-    conserva la partición RSFS existente.
+  - Al arrancar, RustOS sondea el almacenamiento en solo lectura, escanea la GPT de cada
+    dispositivo y monta primero el volumen RSFS válido del disco de arranque (o, si no,
+    otro volumen RSFS válido). El generador de la imagen QEMU (`scripts/mkimg.py`) prepara
+    explícitamente su partición RSFS vacía; un volumen físico vacío o desconocido queda
+    intacto y requiere `format`/`mkfs` explícito de root antes de usarlo. Recrear la imagen
+    con `./build.sh` conserva la partición RSFS existente.
   - Las rutas usan `/`, admiten absolutas (`/a/b`) y relativas (`a/b`), `.`/`..`, y `/`
     inicial/duplicada, hasta 127 bytes. Cada nombre tiene como máximo 32 bytes; se rechazan
     espacios en blanco, `/`, `\`, caracteres de control y nombres `.`/`..`.
@@ -264,8 +277,10 @@ UEFI (OVMF / firmware real) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/m
   argumentos finales y se completan con Tab. Se guardan por usuario en
   `/config/<user>/aliases` y se cargan al arrancar y tras `su`.
 - **Dos rutas de entrada**: teclado PS/2 y serie COM1.
-- **Sondeo de hardware**: `cpu` (CPUID), `disk` (ATA IDENTIFY del maestro primario), `date`
-  (CMOS RTC UTC), `memmap` (mapa de memoria UEFI detallado). El RTC comprueba la bandera
+- **Sondeo de hardware**: `cpu` (CPUID), `disk`/`storage [list|rescan|select N]`
+  (dispositivos de bloque, backend/bus, tamaño de sector, capacidad, rol de arranque/datos,
+  motivos de omisión y selección RSFS), `date` (CMOS RTC UTC), `memmap` (mapa de memoria
+  UEFI detallado). El RTC comprueba la bandera
   de actualización en curso (UIP) antes/después de leer y solo acepta dos instantáneas
   consecutivas coincidentes, evitando lecturas erróneas puntuales en los límites de
   minuto/segundo.
@@ -290,6 +305,9 @@ UEFI (OVMF / firmware real) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/m
 # -> target/esp/EFI/BOOT/BOOTX64.EFI
 # -> target/rustos-efi.img  (GPT + FAT32 ESP + RSFS partition, 67 MiB)
 ```
+
+Pruebas de almacenamiento (matriz QEMU/OVMF): `python3 scripts/test_storage.py [TEST ...]`
+— `python3 scripts/test_storage.py --list` lista los casos.
 
 ### Paquete VMware / ISO de arranque UEFI
 
@@ -360,7 +378,8 @@ mismo shell.
 | `mem` | Resumen del mapa de memoria UEFI |
 | `memmap` | Mapa de memoria UEFI detallado (base/páginas/tamaño/tipo) |
 | `cpu` | CPUID: fabricante/marca/familia/modelo/características/hipervisor |
-| `disk` | ATA IDENTIFY (maestro primario: modelo/serie/sectores/LBA48/DMA) |
+| `disk` | Muestra diagnóstico de dispositivos de bloque (backend/bus, modelo, capacidad, tamaño de bloque, rol, estado de omisión/RSFS) |
+| `storage [list\|rescan\|select N]` | Muestra el informe de almacenamiento, reexplora tras cambiar medios extraíbles o selecciona el dispositivo N |
 | `date` | Hora actual del CMOS RTC (UTC) |
 | `date set YYYY-MM-DD HH:MM:SS` | Ajusta la hora del CMOS RTC (`HH:MM:SS` solo permitido) |
 | `settime YYYY-MM-DD HH:MM:SS` | Ajusta el reloj (igual que `date set`) |
@@ -465,8 +484,9 @@ src/vmmouse.rs        # QEMU vmmouse absolute coordinate pointer driver (sysv64 
 src/rtc.rs            # CMOS RTC read/set (UIP check + consecutive snapshot validation, BCD/12/24h)
 src/vbe.rs            # Bochs VBE DISPI arbitrary resolution runtime switching (VRAM/alignment checks, restore on failure)
 src/cpu.rs            # CPUID probe (vendor/brand/features/hypervisor)
-src/ata.rs            # ATA PIO IDENTIFY probe + LBA28 multi-sector PIO (REP IN/OUTSW)/cache flush
-src/rsfs.rs           # RSFS filesystem (GPT discovery/format/mount, FAT/directory cache, paths/folders, permission/owner/group metadata, batch I/O, read/write/delete/df/fsck)
+src/block.rs          # 512-byte block layer: UEFI Block I/O + ATA PIO backends, 4Kn RMW adapter, diagnostics
+src/ata.rs            # legacy primary-master ATA PIO backend (LBA28 multi-sector PIO, cache flush)
+src/rsfs.rs           # RSFS filesystem (GPT discovery/read-only probe/format/mount, FAT/directory cache, paths/folders, permissions/owner/group metadata, batch I/O, read/write/delete/df/fsck)
 src/config.rs         # per-user /config/<user> settings (res/scale/wallpaper/aliases/history/clipboard, 0700/0600, reload after su)
 src/users.rs          # accounts, first-boot setup, salted password hashes, current UID/GID, useradd/passwd/su helpers
 src/serial.rs         # COM1 16550 (inline asm in/out), polled input
@@ -479,7 +499,8 @@ src/coreutils/hashes.rs # extended hashes/encodings (sha224/384/512sum, b2sum, s
 src/coreutils/extra.rs # arch, chmod/chown/chgrp/chcon, install, kill, link/ln, mkfifo/mknod, nice, numfmt, ...
 src/coreutils/more.rs  # csplit, fmt, pr, ptx, tsort
 src/allocator.rs      # 2 MiB static heap
-scripts/mkimg.py      # GPT + FAT32 ESP + RSFS partition image generator (no external tools needed)
+scripts/mkimg.py      # GPT + FAT32 ESP + explicit blank RSFS partition image generator (no external tools needed)
+scripts/test_storage.py # QEMU/OVMF storage test matrix (ATA/NVMe/AHCI/USB, 512B/4Kn, errors, Boot Services)
 scripts/mkvmware.sh   # generate VMware VMDK + VMX + boot ISO bundle
 scripts/mkefiiso.py   # FAT16 El Torito EFI boot ISO generator (patches platform ID)
 build.sh / run.sh / run-gui.sh

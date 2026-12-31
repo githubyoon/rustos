@@ -2,7 +2,7 @@
 //! GDT + TSS (IST for double fault), IDT, 8259 PIC remap, PIT timer,
 //! PS/2 keyboard (IRQ1) and PS/2 mouse (IRQ12).
 
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use spin::Once;
 use crate::serial_println;
 use x86_64::instructions::segmentation::{Segment, CS, DS, ES, FS, GS, SS};
@@ -18,6 +18,13 @@ pub const TIMER_HZ: u64 = 100;
 
 /// Timer ticks since boot (100 per second).
 pub static TICKS: AtomicU64 = AtomicU64::new(0);
+
+/// Set once GDT/IDT/PIC/PIT have been initialized by `init()`.
+static IRQS_READY: AtomicBool = AtomicBool::new(false);
+
+pub fn initialized() -> bool {
+    IRQS_READY.load(Ordering::Acquire)
+}
 
 /// Number of keyboard IRQs received (diagnostics).
 pub static KB_IRQS: AtomicU64 = AtomicU64::new(0);
@@ -586,6 +593,7 @@ pub fn rearm_irqs() {
     if ints {
         x86_64::instructions::interrupts::enable();
     }
+    IRQS_READY.store(true, Ordering::Release);
 }
 
 /// Initialize interrupts from scratch. Call once during early boot.
@@ -611,4 +619,5 @@ pub fn init() {
     }
 
     x86_64::instructions::interrupts::enable();
+    IRQS_READY.store(true, Ordering::Release);
 }

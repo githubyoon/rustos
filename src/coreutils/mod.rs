@@ -210,8 +210,8 @@ pub fn dispatch(cmd: &str, rest: &str) -> bool {
         "sort" => text::cmd_sort(rest),
         "stat" => fs::cmd_stat(rest),
         "sync" => {
-            if !crate::ata::flush_cache() {
-                kprintln!("sync: disk cache flush failed");
+            if let Err(e) = crate::block::flush() {
+                kprintln!("sync: disk cache flush failed: {}", e.message());
             }
         }
         "tac" => text::cmd_tac(rest),
@@ -348,7 +348,9 @@ pub fn errno_message(e: FsError) -> &'static str {
     match e {
         FsError::NoDisk | FsError::NoPartition => "No such device",
         FsError::Io => "Input/output error",
-        FsError::NotMounted => "No such device",
+        FsError::NotMounted | FsError::Unformatted => "No such device",
+        FsError::ReadOnly => "Read-only file system",
+        FsError::MediaChanged => "No medium found",
         FsError::NoSpace | FsError::DirectoryFull => "No space left on device",
         FsError::NotFound => "No such file or directory",
         FsError::InvalidName => "Invalid argument",

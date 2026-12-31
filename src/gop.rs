@@ -319,6 +319,26 @@ fn find_mode(
     fallback
 }
 
+/// Capture the firmware's original GDTR/IDTR and segment selectors while we
+/// still run on them.  Idempotent; safe to call before display initialization
+/// so other Boot Services users (such as UEFI Block I/O) can also restore the
+/// firmware environment after our kernel takes over GDT/IDT.
+pub fn capture_firmware_tables() {
+    let mut tables = FW_TABLES.lock();
+    if tables.is_none() {
+        *tables = Some(FirmwareTables {
+            gdt: sgdt(),
+            idt: sidt(),
+            cs: CS::get_reg(),
+            ss: SS::get_reg(),
+            ds: DS::get_reg(),
+            es: ES::get_reg(),
+            fs: FS::get_reg(),
+            gs: GS::get_reg(),
+        });
+    }
+}
+
 /// Run `f` with the firmware's original GDTR/IDTR and segment selectors
 /// loaded and interrupts disabled, then restore our own tables and selectors.
 ///
@@ -327,7 +347,9 @@ fn find_mode(
 /// firmware (0x38/0x30).  If the firmware (or its exception handler) reloads a
 /// segment register, the cached selector must be valid in the firmware GDT.
 /// We therefore switch all segment registers as well, and restore ours after.
-fn with_firmware_tables<R>(f: impl FnOnce() -> R) -> R {
+/// Boot Services callers (UEFI GOP mode changes and UEFI Block I/O) must use
+/// this wrapper after our own GDT/IDT takeover.
+pub fn with_firmware_tables<R>(f: impl FnOnce() -> R) -> R {
     let fw = *FW_TABLES.lock();
     let Some(fw) = fw else {
         return f();
@@ -531,20 +553,10 @@ fn find_best_handle() -> Result<(Handle, DisplayMode, &'static str, Option<EdidI
 /// Must be called before our own GDT/IDT takeover.
 pub fn init() -> Result<(DisplayMode, &'static str, Option<EdidInfo>, usize), &'static str> {
     // Capture the firmware's tables before anything replaces them.
-    let fw = FirmwareTables {
-        gdt: sgdt(),
-        idt: sidt(),
-        cs: CS::get_reg(),
-        ss: SS::get_reg(),
-        ds: DS::get_reg(),
-        es: ES::get_reg(),
-        fs: FS::get_reg(),
-        gs: GS::get_reg(),
-    };
+    capture_firmware_tables();
 
     let (handle, mode, source, edid, handle_count) = find_best_handle()?;
     GOP_HANDLE.store(handle.as_ptr() as usize, Ordering::Release);
-    *FW_TABLES.lock() = Some(fw);
     Ok((mode, source, edid, handle_count))
 }
 

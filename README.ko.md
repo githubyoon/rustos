@@ -29,7 +29,7 @@ UEFI (OVMF/실제 펌웨어) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/
    ├─ 로컬 APIC 비활성화, 8259 PIC 리맵 (0x20..0x2F)
    ├─ GDT/TSS + IDT (예외 핸들러, IST 더블폴트 스택)
    ├─ PIT 100 Hz (IRQ0) + PS/2 키보드 (IRQ1) + PS/2 마우스 / vmmouse (IRQ12)
-   ├─ RSFS(RustOS 파일 시스템) 마운트 — GPT 파티션 자동 탐색, 첫 부팅 시 자동 포맷
+   ├─ 스토리지 읽기 전용 프로브 후 GPT에서 RSFS 파티션을 찾아 마운트 (자동 포맷 없음)
    ├─ /etc/passwd가 없으면 첫 부팅 계정 설정 마법사 실행 (root 비밀번호 + 첫 사용자)
    ├─ 첫 사용자(UID 1000, /home/<이름>) 활성화, 계정이 없으면 root 사용
    └─ GUI 이벤트 루프 + PS/2 키보드 / 시리얼(COM1) 셸
@@ -103,8 +103,9 @@ UEFI (OVMF/실제 펌웨어) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/
     픽셀들의 바운딩 박스만 `SVGA_CMD_UPDATE`로 보내므로 4K/5K에서도 입력 반응이
     유지됩니다.
 - **RSFS 파일 시스템**: OS가 직접 만든 자체 파일 시스템.
-  - 디스크 이미지의 GPT에 `RustOS RSFS` 타입 파티션(32 MiB)을 만들고, 커널이
-    GPT 엔트리를 스캔해 파티션을 찾습니다. FAT32 ESP와는 완전히 별개입니다.
+  - 개발용 디스크 이미지의 GPT에 `RustOS RSFS` 타입 파티션(32 MiB)이 있으며,
+    커널은 사용 가능한 각 블록 장치의 GPT 엔트리를 스캔해 파티션을 찾습니다.
+    FAT32 ESP와는 완전히 별개입니다.
   - 온디스크 구조: 슈퍼블록(`RSFS` 매직/버전/레이아웃) + 블록 체인 테이블(FAT 역할) +
     공유 디렉터리 엔트리 테이블(64바이트 엔트리 512개) + 데이터 블록. 각 엔트리는
     이름/크기/수정 시각/첫 데이터 블록(블록 체인은 FAT 테이블에 저장)과 함께 플래그
@@ -120,14 +121,27 @@ UEFI (OVMF/실제 펌웨어) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/
     검사는 소유자/그룹/기타 비트를 따르며 root는 이를 우회합니다. 소유자 또는 root만
     `chmod`할 수 있고 소유권 변경은 root만 가능합니다. `ls -l`과 `stat`은 저장된 권한과
     ID를 표시합니다. `format`/`mkfs`는 root만 실행할 수 있습니다.
-  - ATA PIO LBA28 멀티섹터 읽기/쓰기(`REP INSW/OUTSW`, 최대 16섹터 배치, IRQ 비활성
-    폴링)로 동작하며, 드라이브 캐시 플러시는 파일 단위로 한 번만 수행합니다.
+  - 스토리지 계층: `src/block.rs`가 RSFS에 512바이트 논리 섹터를 제공하며, 백엔드는
+    UEFI Block I/O(펌웨어가 노출하는 NVMe, SATA/AHCI, USB 대용량 저장장치)와 레거시
+    primary-master ATA PIO(LBA28 멀티섹터 `REP INSW/OUTSW`, QEMU/IDE 및 Boot Services를
+    종료하는 경로용)입니다. 512바이트/2Kn/4Kn 논리 블록 장치를 512바이트 어댑터로
+    지원하며, 4Kn 미디어의 부분 블록 갱신은 읽기-수정-쓰기를 사용하고 RSFS v1 온디스크
+    레이아웃은 그대로 유지합니다. 읽기 전용 미디어, 이동식 미디어 교체, 쓰기 캐시
+    플러시, I/O 오류를 감지해 보고합니다. UEFI Block I/O는 Boot Services를 유지하며
+    `ExitBootServices()` 이후에는 절대 호출하지 않습니다. 네이티브 ATA는 Boot Services를
+    종료하는 Bochs VBE 경로에서 계속 사용할 수 있습니다. 네이티브 NVMe/AHCI/USB 컨트롤러
+    드라이버는 구현되지 않았으므로 펌웨어가 UEFI Block I/O로 노출하는 장치로 범위가
+    제한됩니다(USB HID 키보드도 지원하지 않음).
   - 디렉터리 엔트리 테이블(32 KiB)과 FAT를 메모리에 캐시해 `ls`/`stat`/`cat` 조회 시
     디스크를 읽지 않으며, 파일 읽기/쓰기/복사는 연속 블록을 멀티섹터 배치로 전송합니다.
     포맷/마운트/FAT 플러시도 연속 섹터를 묶어 처리하고, `df`는 사용 블록 수를
     증분 추적합니다. 1 MiB급 `DRAW.BMP` 저장·복사도 수십 ms 수준입니다.
-  - 첫 부팅 시 파티션이 비어 있으면 자동 포맷하고, 이후에는 마운트해 파일을
-    유지합니다. `./build.sh`로 이미지를 다시 만들어도 기존 RSFS 파티션은 보존됩니다.
+  - 부팅 시 스토리지를 읽기 전용으로 프로브해 각 장치의 GPT를 스캔하고, 부팅 디스크의
+    유효한 RSFS 볼륨(없으면 다른 유효한 RSFS 볼륨)을 마운트합니다. QEMU 개발 이미지
+    생성기(`scripts/mkimg.py`)가 빈 RSFS 파티션을 명시적으로 준비하며, 비어 있거나
+    인식할 수 없는 물리 볼륨은 그대로 두고 처음 사용하기 전에 root가 명시적으로
+    `format`/`mkfs`해야 합니다. `./build.sh`로 이미지를 다시 만들어도 기존 RSFS 파티션은
+    보존됩니다.
   - 경로는 `/` 구분자, 절대(`/a/b`)·상대(`a/b`) 경로, `.`/`..`, 선행/중복 `/`를
     지원하며 최대 127바이트입니다. 각 이름은 최대 32바이트이고 공백/`/`/`\`/제어문자,
     `.`/`..` 이름은 거부합니다.
@@ -221,7 +235,8 @@ UEFI (OVMF/실제 펌웨어) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/
   따르며, 뒤 인자를 유지하고 Tab 완성에도 포함됩니다. 사용자별
   `/config/<user>/aliases`에 저장되어 부팅 시와 `su` 후에 불러옵니다.
 - **입력 경로 2개**: PS/2 키보드와 COM1 시리얼.
-- **하드웨어 프로브**: `cpu`(CPUID), `disk`(primary master ATA IDENTIFY),
+- **하드웨어 프로브**: `cpu`(CPUID), `disk`/`storage [list|rescan|select N]`
+  (블록 장치, 백엔드/버스, 섹터 크기, 용량, 부팅/데이터 역할, 건너뛴 이유, RSFS 선택),
   `date`(CMOS RTC UTC), `memmap`(UEFI 메모리 맵 상세).
   RTC는 업데이트 진행 플래그(UIP)를 읽기 전후로 확인하고 연속 두 스냅샷이 일치할
   때만 채택해, 분/초 경계에서 한 번에 튀는 오독을 방지합니다.
@@ -245,6 +260,9 @@ UEFI (OVMF/실제 펌웨어) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/
 # -> target/esp/EFI/BOOT/BOOTX64.EFI
 # -> target/rustos-efi.img  (GPT + FAT32 ESP + RSFS 파티션, 67 MiB)
 ```
+
+스토리지 테스트(QEMU/OVMF 매트릭스): `python3 scripts/test_storage.py [TEST ...]`
+— `python3 scripts/test_storage.py --list`로 테스트 목록을 확인합니다.
 
 ### VMware 번들 / UEFI 부팅 ISO
 
@@ -312,7 +330,8 @@ GUI에서도 키보드(PS/2)와 시리얼 입력은 모두 같은 셸로 들어�
 | `mem` | UEFI 메모리 맵 요약 |
 | `memmap` | UEFI 메모리 맵 상세 (base/pages/size/type) |
 | `cpu` | CPUID 벤더·브랜드·family/model·기능·하이퍼바이저 |
-| `disk` | ATA IDENTIFY (primary master: 모델/시리얼/섹터/LBA48/DMA) |
+| `disk` | 블록 장치 진단 표시 (백엔드/버스, 모델, 용량, 블록 크기, 역할, 건너뜀/RSFS 상태) |
+| `storage [list\|rescan\|select N]` | 스토리지 보고서 표시, 이동식 미디어 변경 후 재탐색, 장치 N 선택 |
 | `date` | CMOS RTC 현재 시각 (UTC) |
 | `date set YYYY-MM-DD HH:MM:SS` | CMOS RTC 시각 설정 (`HH:MM:SS`만 가능) |
 | `settime YYYY-MM-DD HH:MM:SS` | 시계 설정 (`date set`과 동일) |
@@ -412,8 +431,9 @@ src/vmmouse.rs        # QEMU vmmouse 절대 좌표 포인터 드라이버 (sysv6
 src/rtc.rs            # CMOS RTC 읽기/설정 (UIP 확인 + 연속 스냅샷 검증, BCD/12·24시간 대응)
 src/vbe.rs            # Bochs VBE DISPI 임의 해상도 런타임 전환 (VRAM/정렬 검증, 실패 시 복원)
 src/cpu.rs            # CPUID 프로브 (벤더/브랜드/기능/하이퍼바이저)
-src/ata.rs            # ATA PIO IDENTIFY 프로브 + LBA28 멀티섹터 PIO(REP IN/OUTSW)/캐시 플러시
-src/rsfs.rs           # RSFS 파일 시스템 (GPT 탐색/포맷/마운트, FAT/디렉터리 캐시, 경로/폴더, 권한/소유자/그룹 메타데이터, 배치 I/O, 읽기/쓰기/삭제/df/fsck)
+src/block.rs          # 512바이트 블록 계층: UEFI Block I/O + ATA PIO 백엔드, 4Kn RMW 어댑터, 진단
+src/ata.rs            # 레거시 primary-master ATA PIO 백엔드 (LBA28 멀티섹터 PIO, 캐시 플러시)
+src/rsfs.rs           # RSFS 파일 시스템 (GPT 탐색/읽기 전용 프로브/포맷/마운트, FAT/디렉터리 캐시, 경로/폴더, 권한/소유자/그룹 메타데이터, 배치 I/O, 읽기/쓰기/삭제/df/fsck)
 src/config.rs         # 사용자별 /config/<user> 설정 (res/scale/wallpaper/aliases/history/clipboard, 0700/0600, su 후 재적용)
 src/users.rs          # 계정, 첫 부팅 설정, salt 적용 비밀번호 해시, 현재 UID/GID, useradd/passwd/su 헬퍼
 src/serial.rs         # COM1 16550 (인라인 asm in/out), 폴링 입력
@@ -426,7 +446,8 @@ src/coreutils/hashes.rs # extended hashes/encodings (sha224/384/512sum, b2sum, s
 src/coreutils/extra.rs # arch, chmod/chown/chgrp/chcon, install, kill, link/ln, mkfifo/mknod, nice, numfmt, pr/...
 src/coreutils/more.rs  # csplit, fmt, pr, ptx, tsort
 src/allocator.rs      # 2 MiB 정적 힙
-scripts/mkimg.py      # GPT + FAT32 ESP + RSFS 파티션 이미지 생성기 (외부 도구 불필요)
+scripts/mkimg.py      # GPT + FAT32 ESP + 명시적 빈 RSFS 파티션 이미지 생성기 (외부 도구 불필요)
+scripts/test_storage.py # QEMU/OVMF 스토리지 테스트 매트릭스 (ATA/NVMe/AHCI/USB, 512B/4Kn, 오류, Boot Services)
 scripts/mkvmware.sh   # VMware용 VMDK + VMX + 부팅 ISO 번들 생성
 scripts/mkefiiso.py   # FAT16 El Torito EFI 부팅 ISO 생성기 (플랫폼 ID 패치)
 build.sh / run.sh / run-gui.sh

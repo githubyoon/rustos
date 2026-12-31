@@ -30,7 +30,7 @@ UEFI (OVMF/実ファームウェア) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main`
    ├─ ローカル APIC 無効化、8259 PIC リマップ (0x20..0x2F)
    ├─ GDT/TSS + IDT (例外ハンドラ、IST ダブルフォールトスタック)
    ├─ PIT 100 Hz (IRQ0) + PS/2 キーボード (IRQ1) + PS/2 マウス / vmmouse (IRQ12)
-   ├─ RSFS (RustOS ファイルシステム) マウント — GPT パーティション自動検出、初回起動時に自動フォーマット
+   ├─ ストレージを読み取り専用で調査し、GPT から RSFS パーティションを見つけてマウント (自動フォーマットなし)
    ├─ /etc/passwd がない場合は初回起動アカウント設定ウィザードを実行 (root パスワード + 最初のユーザー)
    ├─ 最初のユーザー (UID 1000、/home/<名前>) を有効化、アカウントがなければ root を使用
    └─ GUI イベントループ + PS/2 キーボード / シリアル (COM1) シェル
@@ -103,8 +103,9 @@ UEFI (OVMF/実ファームウェア) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main`
     変更ピクセルのバウンディングボックスのみを `SVGA_CMD_UPDATE` で送るため、4K/5K でも
     入力の反応を維持します。
 - **RSFS ファイルシステム**: OS 独自のファイルシステム。
-  - ディスクイメージの GPT に `RustOS RSFS` タイプのパーティション (32 MiB) を作成し、
-    カーネルが GPT エントリをスキャンして見つけます。FAT32 ESP とは完全に別です。
+  - 開発用ディスクイメージの GPT に `RustOS RSFS` タイプのパーティション (32 MiB) があり、
+    カーネルが使用可能な各ブロックデバイスの GPT エントリをスキャンして見つけます。
+    FAT32 ESP とは完全に別です。
   - オンディスク構造: スーパーブロック (`RSFS` マジック/バージョン/レイアウト) +
     ブロックチェーンテーブル (FAT 役) + 共有ディレクトリエントリテーブル
     (64 バイト × 512 エントリ) + データブロック。各エントリは名前/サイズ/更新時刻/先頭データ
@@ -121,14 +122,27 @@ UEFI (OVMF/実ファームウェア) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main`
     一覧/作成チェックは所有者/グループ/その他のビットに従い、root はこれを回避します。
     `chmod` は所有者または root のみ、所有権変更は root のみが実行できます。`ls -l` と
     `stat` は保存された権限と ID を表示します。`format`/`mkfs` は root のみ実行できます。
-  - ATA PIO LBA28 マルチセクター読み書き (`REP INSW/OUTSW`、最大 16 セクターのバッチ、
-    IRQ 無効ポーリング) で動作し、ドライブキャッシュのフラッシュはファイル操作ごとに 1 回です。
+  - ストレージ層: `src/block.rs` が RSFS に 512 バイト論理セクターを提供します。バックエンドは
+    UEFI Block I/O (ファームウェアが公開する NVMe、SATA/AHCI、USB マスストレージ) と
+    レガシー primary-master ATA PIO (LBA28 マルチセクター `REP INSW/OUTSW`、QEMU/IDE および
+    Boot Services を終了する経路用) です。512 バイト/2Kn/4Kn 論理ブロックデバイスを 512 バイト
+    アダプターで対応し、4Kn メディアの部分ブロック更新は読み取り-変更-書き込みを使い、
+    RSFS v1 のオンディスクレイアウトは変えません。読み取り専用メディア、リムーバブルメディアの
+    交換、書き込みキャッシュのフラッシュ、I/O エラーを検出して報告します。UEFI Block I/O は
+    Boot Services を維持し、`ExitBootServices()` 後には決して呼びません。ネイティブ ATA は
+    Boot Services を終了する Bochs VBE 経路で引き続き利用できます。ネイティブ NVMe/AHCI/USB
+    コントローラードライバーは実装していないため、ファームウェアが UEFI Block I/O で公開する
+    デバイスに限定されます (USB HID キーボードにも非対応)。
   - ディレクトリエントリテーブル (32 KiB) と FAT をメモリにキャッシュするため、`ls`/`stat`/
     `cat` の参照ではディスクを読まず、ファイルの読み書き/コピーは連続ブロックをマルチセクターで
     転送します。フォーマット/マウント/FAT フラッシュも連続セクターをまとめ、`df` は使用ブロックを
     増分で追跡します。1 MiB 級の `DRAW.BMP` の保存・コピーも数十 ms 程度です。
-  - 初回起動時にパーティションが空なら自動フォーマットし、以降はマウントしてファイルを
-    保持します。`./build.sh` でイメージを作り直しても既存の RSFS パーティションは保持されます。
+  - 起動時にストレージを読み取り専用で調査し、各デバイスの GPT をスキャンして、起動ディスクの
+    有効な RSFS ボリューム (なければ別の有効な RSFS ボリューム) をマウントします。QEMU 開発
+    イメージ生成器 (`scripts/mkimg.py`) が空の RSFS パーティションを明示的に用意します。空または
+    認識できない物理ボリュームはそのまま残し、初回使用前に root が明示的に `format`/`mkfs` を
+    実行する必要があります。`./build.sh` でイメージを作り直しても既存の RSFS パーティションは
+    保持されます。
   - パスは `/` 区切りで、絶対 (`/a/b`)・相対 (`a/b`)、`.`/`..`、先頭/重複 `/` に対応し最大
     127 バイトです。各名前は最大 32 バイトで、空白/`/`/`\`/制御文字、`.`/`..` は拒否します。
   - シェルから `ls`, `cd`, `pwd`, `mkdir`, `rmdir`, `cat`, `save`, `append`, `rm`, `touch`,
@@ -219,8 +233,9 @@ UEFI (OVMF/実ファームウェア) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main`
   後続引数を保持し、Tab 補完にも含まれます。ユーザー別の `/config/<user>/aliases` に
   保存され、起動時と `su` 後に読み込まれます。
 - **2 つの入力経路**: PS/2 キーボードと COM1 シリアル。
-- **ハードウェアプローブ**: `cpu` (CPUID)、`disk` (primary master ATA IDENTIFY)、
-  `date` (CMOS RTC UTC)、`memmap` (UEFI メモリマップ詳細)。RTC は読み取り前後で
+- **ハードウェアプローブ**: `cpu` (CPUID)、`disk`/`storage [list|rescan|select N]`
+  (ブロックデバイス、バックエンド/バス、セクターサイズ、容量、起動/データ役割、スキップ理由、
+  RSFS 選択)、`date` (CMOS RTC UTC)、`memmap` (UEFI メモリマップ詳細)。RTC は読み取り前後で
   更新進行フラグ (UIP) を確認し、連続する 2 回のスナップショットが一致した場合のみ採用するため、
   分/秒境界での一瞬の誤読を防ぎます。
 - **ヒープアロケーター**: 2 MiB BSS ヒープ (`linked_list_allocator`)。
@@ -243,6 +258,9 @@ UEFI (OVMF/実ファームウェア) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main`
 # -> target/esp/EFI/BOOT/BOOTX64.EFI
 # -> target/rustos-efi.img  (GPT + FAT32 ESP + RSFS パーティション、67 MiB)
 ```
+
+ストレージテスト (QEMU/OVMF マトリクス): `python3 scripts/test_storage.py [TEST ...]`
+— `python3 scripts/test_storage.py --list` でケース一覧を表示します。
 
 ### VMware バンドル / UEFI ブート ISO
 
@@ -305,7 +323,8 @@ GTK ウィンドウサイズとゲストフレームバッファが 1:1 ピク�
 | `mem` | UEFI メモリマップ概要 |
 | `memmap` | UEFI メモリマップ詳細 (base/pages/size/type) |
 | `cpu` | CPUID ベンダー・ブランド・family/model・機能・ハイパーバイザー |
-| `disk` | ATA IDENTIFY (primary master: モデル/シリアル/セクター/LBA48/DMA) |
+| `disk` | ブロックデバイス診断を表示 (バックエンド/バス、モデル、容量、ブロックサイズ、役割、スキップ/RSFS 状態) |
+| `storage [list\|rescan\|select N]` | ストレージレポート表示、リムーバブルメディア変更後の再スキャン、デバイス N の選択 |
 | `date` | CMOS RTC の現在時刻 (UTC) |
 | `date set YYYY-MM-DD HH:MM:SS` | CMOS RTC 時刻設定 (`HH:MM:SS` のみ可) |
 | `settime YYYY-MM-DD HH:MM:SS` | 時計設定 (`date set` と同じ) |
@@ -407,8 +426,9 @@ src/vmmouse.rs        # QEMU vmmouse 絶対座標ポインタードライバー 
 src/rtc.rs            # CMOS RTC 読み書き (UIP 確認 + 連続スナップショット検証、BCD/12・24 時間)
 src/vbe.rs            # Bochs VBE DISPI 任意解像度実行時切替 (VRAM/アラインメント検証、失敗時復元)
 src/cpu.rs            # CPUID プローブ (ベンダー/ブランド/機能/ハイパーバイザー)
-src/ata.rs            # ATA PIO IDENTIFY プローブ + LBA28 マルチセクター PIO (REP IN/OUTSW)/キャッシュフラッシュ
-src/rsfs.rs           # RSFS ファイルシステム (GPT 探索/フォーマット/マウント、FAT/ディレクトリキャッシュ、パス/フォルダー、権限/所有者/グループメタデータ、バッチ I/O、読み書き/削除/df/fsck)
+src/block.rs          # 512 バイトブロック層: UEFI Block I/O + ATA PIO バックエンド、4Kn RMW アダプター、診断
+src/ata.rs            # レガシー primary-master ATA PIO バックエンド (LBA28 マルチセクター PIO、キャッシュフラッシュ)
+src/rsfs.rs           # RSFS ファイルシステム (GPT 探索/読み取り専用プローブ/フォーマット/マウント、FAT/ディレクトリキャッシュ、パス/フォルダー、権限/所有者/グループメタデータ、バッチ I/O、読み書き/削除/df/fsck)
 src/config.rs         # ユーザー別 /config/<user> 設定 (res/scale/wallpaper/aliases/history/clipboard、0700/0600、su 後の再適用)
 src/users.rs          # アカウント、初回起動設定、ソルト付きパスワードハッシュ、現在の UID/GID、useradd/passwd/su ヘルパー
 src/serial.rs         # COM1 16550 (インライン asm in/out)、ポーリング入力
@@ -421,7 +441,8 @@ src/coreutils/hashes.rs # extended hashes/encodings (sha224/384/512sum, b2sum, s
 src/coreutils/extra.rs # arch, chmod/chown/chgrp/chcon, install, kill, link/ln, mkfifo/mknod, nice, numfmt, pr/...
 src/coreutils/more.rs  # csplit, fmt, pr, ptx, tsort
 src/allocator.rs      # 2 MiB 静的ヒープ
-scripts/mkimg.py      # GPT + FAT32 ESP + RSFS パーティションイメージ生成 (外部ツール不要)
+scripts/mkimg.py      # GPT + FAT32 ESP + 明示的な空 RSFS パーティションイメージ生成 (外部ツール不要)
+scripts/test_storage.py # QEMU/OVMF ストレージテストマトリクス (ATA/NVMe/AHCI/USB, 512B/4Kn, エラー, Boot Services)
 scripts/mkvmware.sh   # VMware 用 VMDK + VMX + ブート ISO バンドル生成
 scripts/mkefiiso.py   # FAT16 El Torito EFI ブート ISO 生成 (プラットフォーム ID パッチ)
 build.sh / run.sh / run-gui.sh

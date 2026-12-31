@@ -1,9 +1,9 @@
 //! ATA PIO driver for the primary master disk.
 //!
-//! `probe_primary_master` issues IDENTIFY DEVICE (0xEC) for the `disk`
-//! command; `read_sectors` / `write_sectors` do batched LBA28 PIO transfers
-//! (REP INSW/OUTSW) used by the RSFS filesystem, with single-sector wrappers
-//! kept for small metadata operations.
+//! `probe_primary_master` issues IDENTIFY DEVICE (0xEC) for device metadata;
+//! `read_sectors` / `write_sectors` do batched LBA28 PIO transfers
+//! (REP INSW/OUTSW) used by the block layer when the UEFI Block I/O backend is
+//! unavailable or Boot Services have been released.
 
 use crate::serial::outb;
 
@@ -57,11 +57,9 @@ pub struct DiskInfo {
 
 impl DiskInfo {
     pub fn model_str(&self) -> &str {
-        core::str::from_utf8(&self.model).unwrap_or("").trim()
-    }
-
-    pub fn serial_str(&self) -> &str {
-        core::str::from_utf8(&self.serial).unwrap_or("").trim()
+        core::str::from_utf8(&self.model)
+            .unwrap_or("")
+            .trim_matches(|c: char| c == '\0' || c.is_whitespace())
     }
 
     pub fn sectors(&self) -> u64 {
@@ -203,6 +201,23 @@ fn wait_not_busy() -> bool {
     false
 }
 
+/// Wait until a new command can be issued.  A latched ERR/DF bit from an
+/// earlier failed command is cleared when the next command is written, so
+/// recovery must wait only for BSY to clear (and still reject a floating bus).
+fn wait_ready() -> bool {
+    for _ in 0..4_000_000 {
+        let st = status();
+        if st == 0xFF || st == 0x00 {
+            return false;
+        }
+        if st & 0x80 == 0 {
+            return true;
+        }
+        core::hint::spin_loop();
+    }
+    false
+}
+
 fn wait_data_ready() -> bool {
     for _ in 0..4_000_000 {
         let st = status();
@@ -237,7 +252,7 @@ const MAX_XFER_SECTORS: usize = 16;
 
 fn read_chunk(lba: u32, count: u8, buf: &mut [u8]) -> bool {
     x86_64::instructions::interrupts::without_interrupts(|| {
-        if !wait_not_busy() {
+        if !wait_ready() {
             return false;
         }
         select_lba(lba, count);
@@ -273,7 +288,7 @@ fn read_chunk(lba: u32, count: u8, buf: &mut [u8]) -> bool {
 
 fn write_chunk(lba: u32, count: u8, data: &[u8]) -> bool {
     x86_64::instructions::interrupts::without_interrupts(|| {
-        if !wait_not_busy() {
+        if !wait_ready() {
             return false;
         }
         select_lba(lba, count);
@@ -354,20 +369,10 @@ pub fn write_sectors(lba: u32, data: &[u8]) -> bool {
     true
 }
 
-/// Read one 512-byte sector using LBA28 PIO.
-pub fn read_sector(lba: u32, buf: &mut [u8; 512]) -> bool {
-    read_sectors(lba, &mut buf[..])
-}
-
-/// Write one 512-byte sector using LBA28 PIO (no cache flush).
-pub fn write_sector(lba: u32, buf: &[u8; 512]) -> bool {
-    write_sectors(lba, &buf[..])
-}
-
 /// Flush the ATA drive write cache (CACHE FLUSH, 0xE7).
 pub fn flush_cache() -> bool {
     x86_64::instructions::interrupts::without_interrupts(|| {
-        if !wait_not_busy() {
+        if !wait_ready() {
             return false;
         }
         unsafe {

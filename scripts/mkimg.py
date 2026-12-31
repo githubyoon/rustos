@@ -243,6 +243,45 @@ def build_fat32(efi_data: bytes) -> bytes:
     return bytes(part)
 
 
+def build_blank_rsfs() -> bytes:
+    """Return an initialized, empty RSFS v1 partition for the dev image.
+
+    The kernel deliberately does not auto-format unknown physical volumes; this
+    host-side image builder is the explicit QEMU development path that prepares
+    a valid superblock/FAT/directory layout so first boot can create accounts.
+    """
+    total_blocks = RSFS_SECTORS
+    fat_blocks = (total_blocks * 4 + SECTOR_SIZE - 1) // SECTOR_SIZE
+    fat_start = 1
+    dir_start = fat_start + fat_blocks
+    dir_blocks = 64
+    data_start = dir_start + dir_blocks
+    data_blocks = total_blocks - data_start
+    part = bytearray(total_blocks * SECTOR_SIZE)
+    sb = bytearray(SECTOR_SIZE)
+    struct.pack_into(
+        "<4s11I",
+        sb,
+        0,
+        b"RSFS",          # magic
+        1,                # version
+        SECTOR_SIZE,      # block size
+        total_blocks,
+        fat_start,
+        fat_blocks,
+        dir_start,
+        dir_blocks,
+        data_start,
+        data_blocks,
+        64,               # directory entry size
+        0,                # reserved
+    )
+    label = b"RustOS RSFS"
+    sb[48:48 + len(label)] = label
+    part[0:SECTOR_SIZE] = sb
+    return bytes(part)
+
+
 def main() -> None:
     if len(sys.argv) != 3:
         print(f"usage: {sys.argv[0]} BOOTX64.EFI OUTPUT.IMG", file=sys.stderr)
@@ -258,16 +297,18 @@ def main() -> None:
 
     # Preserve an existing RSFS partition across rebuilds so user files
     # survive `./build.sh`.
-    rsfs_old = None
+    rsfs_data = None
     if out_path.exists():
         try:
             with out_path.open("rb") as old:
                 old.seek(RSFS_START * SECTOR_SIZE)
                 data = old.read(RSFS_SECTORS * SECTOR_SIZE)
             if len(data) == RSFS_SECTORS * SECTOR_SIZE and data[:4] == b"RSFS":
-                rsfs_old = data
+                rsfs_data = data
         except OSError:
-            rsfs_old = None
+            rsfs_data = None
+    if rsfs_data is None:
+        rsfs_data = build_blank_rsfs()
 
     with out_path.open("wb") as f:
         f.truncate(TOTAL_SECTORS * SECTOR_SIZE)
@@ -277,9 +318,8 @@ def main() -> None:
         f.write(entries)
         f.seek(PART_START * SECTOR_SIZE)
         f.write(fat32)
-        if rsfs_old is not None:
-            f.seek(RSFS_START * SECTOR_SIZE)
-            f.write(rsfs_old)
+        f.seek(RSFS_START * SECTOR_SIZE)
+        f.write(rsfs_data)
         f.seek((TOTAL_SECTORS - 33) * SECTOR_SIZE)
         f.write(entries)
         f.write(backup_hdr)

@@ -1,5 +1,6 @@
 //! A tiny line-based kernel shell with command history and Tab completion.
 
+use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -300,7 +301,7 @@ fn clean_alias_value(s: &str) -> &str {
 }
 
 /// Command names in alphabetical order (used for Tab completion).
-const COMMANDS: [&str; 41] = [
+const COMMANDS: [&str; 42] = [
     "alias",
     "append",
     "cat",
@@ -337,6 +338,7 @@ const COMMANDS: [&str; 41] = [
     "shutdown",
     "sleep",
     "stat",
+    "storage",
     "ticks",
     "time",
     "touch",
@@ -868,7 +870,7 @@ fn print_builtin_help() {
     kprintln!("  cp SRC DST, mv SRC DST, touch FILE, stat FILE, df, fsck");
     kprintln!("  save FILE TEXT..., append FILE TEXT..., clear, echo TEXT, history");
     kprintln!("  alias [NAME[=VALUE]], unalias NAME... | -a, settings (GUI dock)");
-    kprintln!("  info, cpu, mem, memmap, disk, date, settime, time, res [WxH], scale [PCT|auto]");
+    kprintln!("  info, cpu, mem, memmap, disk/storage, date, settime, time, res [WxH], scale [PCT|auto]");
     kprintln!("  uptime, ticks, sleep SECONDS, format, mkfs, reboot, shutdown, halt");
 }
 
@@ -1017,7 +1019,13 @@ fn print_one_command(command: &str) {
         "cpu" => kprintln!("cpu  show CPUID vendor, brand, and supported features"),
         "mem" => kprintln!("mem  summarize the UEFI memory map"),
         "memmap" => kprintln!("memmap  list UEFI memory map entries"),
-        "disk" => kprintln!("disk  show ATA primary-master IDENTIFY information"),
+        "disk" => kprintln!("disk  show detected block devices, backend/bus, capacity, and RSFS selection"),
+        "storage" => {
+            kprintln!("storage [list | rescan | select N]  inspect or choose a block device");
+            kprintln!("  list    show detected devices and why any were skipped (default)");
+            kprintln!("  rescan  re-enumerate storage (after removable media changes) and remount");
+            kprintln!("  select N  explicitly choose device N, then mount its existing RSFS partition");
+        }
         "history" => kprintln!("history  show recent shell commands; Up/Down recalls them"),
         "ticks" => kprintln!("ticks  show timer ticks since boot"),
         "uptime" => kprintln!("uptime  show time elapsed since boot"),
@@ -1036,7 +1044,7 @@ fn print_one_command(command: &str) {
         "unalias" => kprintln!("unalias NAME... | -a  remove one or more aliases, or clear all aliases"),
         "save" => kprintln!("save FILE TEXT...  create a file; asks before replacing an existing file"),
         "append" => kprintln!("append FILE TEXT...  append text to an RSFS file"),
-        "format" | "mkfs" => kprintln!("{}  format RSFS and erase its contents", command),
+        "format" | "mkfs" => kprintln!("{}  initialize/erase the selected RSFS partition (root only)", command),
         "reboot" | "shutdown" | "halt" => kprintln!("{}  control or stop the machine", command),
         "crash" => kprintln!("crash  trigger a kernel panic (debug demonstration)"),
         "pipes" | "redirect" => help_command(command),
@@ -1589,23 +1597,8 @@ fn execute_single(line: &str, history: &History) {
                 kprintln!("hypervisor  : none (bare metal)");
             }
         }
-        "disk" => {
-            let d = crate::ata::probe_primary_master();
-            if !d.present {
-                kprintln!("primary master (0x1F0): no drive detected");
-            } else if d.is_atapi {
-                kprintln!("primary master (0x1F0): ATAPI device (not an ATA disk)");
-            } else {
-                let secs = d.sectors();
-                kprintln!("primary master (ATA PIO, 0x1F0, bus mastering off):");
-                kprintln!("  model   : {}", d.model_str());
-                kprintln!("  serial  : {}", d.serial_str());
-                kprintln!("  sectors : {} ({} MiB)", secs, secs / 2048);
-                kprintln!("  LBA28   : {} ({} sectors)", on_off(d.lba), d.sectors28);
-                kprintln!("  LBA48   : {} ({} sectors)", on_off(d.lba48), d.sectors48);
-                kprintln!("  DMA     : {}", on_off(d.dma));
-            }
-        }
+        "disk" => crate::block::print_report(),
+        "storage" => cmd_storage(rest),
         "date" | "time" => {
             let arg = rest.trim();
             if arg.is_empty() {
@@ -2092,6 +2085,94 @@ fn execute_single(line: &str, history: &History) {
     }
 }
 
+fn cmd_storage(arg: &str) {
+    let arg = arg.trim();
+    if arg.is_empty() || arg == "list" {
+        crate::block::print_report();
+        return;
+    }
+    let mut parts = arg.split_whitespace();
+    match (parts.next(), parts.next(), parts.next()) {
+        (Some("rescan"), None, None) => {
+            if let Err(e) = crate::rsfs::unmount() {
+                kprintln!("storage: cannot unmount: {}", e.message());
+                return;
+            }
+            crate::block::rescan();
+            crate::rsfs::probe_storage();
+            match crate::rsfs::mount() {
+                Ok(()) => match crate::rsfs::stats() {
+                    Ok(s) => kprintln!(
+                        "storage: rescan complete, RSFS mounted ({} KiB, {} file(s))",
+                        s.data_blocks / 2,
+                        s.files
+                    ),
+                    Err(e) => kprintln!("storage: rescan complete, RSFS: {}", e.message()),
+                },
+                Err(e) => kprintln!("storage: rescan complete, RSFS: {}", e.message()),
+            }
+            crate::block::print_report();
+        }
+        (Some("select"), Some(index), None) => {
+            let Ok(index) = index.parse::<usize>() else {
+                kprintln!("usage: storage [list | rescan | select N]");
+                return;
+            };
+            let Some(dev) = crate::block::device(index) else {
+                kprintln!("storage: no device {}", index);
+                return;
+            };
+            if !dev.usable {
+                kprintln!(
+                    "storage: device {} cannot be selected: {}",
+                    index,
+                    dev.skip_reason.as_deref().unwrap_or("unusable")
+                );
+                return;
+            }
+            if let Err(e) = crate::rsfs::unmount() {
+                kprintln!("storage: cannot unmount current volume: {}", e.message());
+                return;
+            }
+            if let Err(e) = crate::block::select_index(index) {
+                kprintln!("storage: select failed: {}", e.message());
+                return;
+            }
+            crate::block::set_device_note(index, String::new());
+            match crate::rsfs::mount() {
+                Ok(()) => match crate::rsfs::stats() {
+                    Ok(s) => kprintln!(
+                        "storage: selected [{}] {} ({}), RSFS mounted: {} KiB, {} file(s)",
+                        index,
+                        dev.backend_name(),
+                        dev.bus,
+                        s.data_blocks / 2,
+                        s.files
+                    ),
+                    Err(e) => kprintln!("storage: selected [{}], RSFS: {}", index, e.message()),
+                },
+                Err(e) => {
+                    crate::block::set_device_note(
+                        index,
+                        format!("RSFS mount failed: {}", e.message()),
+                    );
+                    kprintln!(
+                        "storage: selected [{}] {}, RSFS mount failed: {}",
+                        index,
+                        dev.backend_name(),
+                        e.message()
+                    );
+                }
+            }
+        }
+        (Some(other), _, _) => {
+            kprintln!("storage: unknown option '{}'", other);
+            kprintln!("usage: storage [list | rescan | select N]");
+        }
+        _ => kprintln!("usage: storage [list | rescan | select N]"),
+    }
+}
+
 fn on_off(b: bool) -> &'static str {
     if b { "yes" } else { "no" }
 }
@@ -2102,6 +2183,7 @@ fn ticks() -> u64 {
 
 fn reboot() -> ! {
     kprintln!("rebooting...");
+    let _ = crate::rsfs::unmount();
     x86_64::instructions::interrupts::disable();
     unsafe {
         // ACPI / QEMU reset control register (0xCF9).
@@ -2129,6 +2211,7 @@ fn reboot() -> ! {
 
 fn shutdown() -> ! {
     kprintln!("shutting down...");
+    let _ = crate::rsfs::unmount();
     x86_64::instructions::interrupts::disable();
     unsafe {
         // QEMU q35: ACPI PM1a_CNT at 0x604, SLP_TYP=S5(0) | SLP_EN.
@@ -2146,6 +2229,7 @@ fn shutdown() -> ! {
 
 fn halt() -> ! {
     kprintln!("system halted. reset the VM to continue.");
+    let _ = crate::rsfs::unmount();
     x86_64::instructions::interrupts::disable();
     loop {
         x86_64::instructions::hlt();

@@ -24,6 +24,7 @@ use spin::Mutex;
 mod allocator;
 mod apps;
 mod ata;
+mod block;
 mod canvas;
 mod config;
 mod cpu;
@@ -169,9 +170,14 @@ fn main() -> Status {
     allocator::init();
     serial_println!("[boot] RustOS v0.3 UEFI image starting...");
 
+    // Capture the firmware's GDTR/IDTR/selectors before our kernel replaces
+    // them, so Boot Services calls (UEFI GOP mode changes and UEFI Block I/O)
+    // can temporarily restore the firmware CPU environment later.
+    gop::capture_firmware_tables();
+
     // 1. Initialize the display backend and pick the initial mode.
     //    - Bochs VBE (QEMU stdvga): arbitrary WxH runtime modes; we can exit
-    //      boot services normally.
+    //      boot services normally unless UEFI Block I/O is in use.
     //    - UEFI GOP (real hardware): keep Boot Services alive so firmware
     //      SetMode remains callable after boot.
     let fb_params = match display::init() {
@@ -191,13 +197,24 @@ fn main() -> Status {
         fb_params.base
     );
 
-    // 2. Capture the UEFI memory map.  Only exit boot services when the
-    //    Bochs VBE backend can handle runtime mode switches on its own.
-    let keep_boot_services = display::keeps_boot_services();
+    // 2. Discover storage read-only while Boot Services are still available,
+    //    then pick the RSFS volume.  Firmware Block I/O (NVMe/AHCI/USB) needs
+    //    Boot Services alive; legacy ATA PIO can run after exiting them.
+    block::init();
+    rsfs::probe_storage();
+    let storage_needs_bs = block::requires_boot_services();
+    let keep_boot_services = display::keeps_boot_services() || storage_needs_bs;
     let mem_map = if keep_boot_services {
         // The firmware watchdog must not reset a long-running desktop.
         let _ = boot::set_watchdog_timer(0, 0, None);
-        serial_println!("[uefi] Boot Services kept alive for runtime UEFI GOP SetMode");
+        if display::keeps_boot_services() {
+            serial_println!("[uefi] Boot Services kept alive for runtime UEFI GOP SetMode");
+        }
+        if storage_needs_bs {
+            serial_println!(
+                "[uefi] Boot Services kept alive for UEFI Block I/O storage"
+            );
+        }
         match boot::memory_map(MemoryType::LOADER_DATA) {
             Ok(map) => map,
             Err(err) => {
@@ -210,6 +227,8 @@ fn main() -> Status {
             "[uefi] {} backend: exiting boot services",
             display::backend_name()
         );
+        // Do not retain or call UEFI Block I/O after this boundary.
+        block::on_boot_services_exit();
         unsafe { boot::exit_boot_services(None) }
     };
     cpu_int::disable();
@@ -313,7 +332,11 @@ fn main() -> Status {
     interrupts::init();
 
     if keep_boot_services {
-        kprintln!("  [ok] UEFI boot: GOP initialized, Boot Services retained");
+        kprintln!(
+            "  [ok] UEFI boot: {} + {}, Boot Services retained",
+            display::backend_name(),
+            if storage_needs_bs { "UEFI Block I/O" } else { "native storage" }
+        );
     } else {
         kprintln!(
             "  [ok] UEFI boot: {} initialized, ExitBootServices complete",
@@ -332,9 +355,15 @@ fn main() -> Status {
         total_entries,
         usable / (1024 * 1024)
     );
-    // 5. Mount the RustOS filesystem (auto-formats a blank RSFS partition).
+    // 5. Mount the selected RustOS filesystem (existing RSFS partition only;
+    //    blank partitions require an explicit root format command).
     rsfs::init();
-    if !users::initialized() {
+    let fs_mounted = rsfs::is_mounted();
+    let fs_writable = fs_mounted
+        && block::selected_device()
+            .map(|d| !d.read_only)
+            .unwrap_or(false);
+    if fs_mounted && fs_writable && !users::initialized() {
         gui::first_boot_setup();
         // The setup screen covers the desktop. Restore the normal desktop and
         // console viewport before the boot summary and shell prompt appear.
@@ -349,6 +378,16 @@ fn main() -> Status {
             s.free_blocks / 2
         ),
         Err(e) => kprintln!("  [warn] RSFS: {}", e.message()),
+    }
+    if !fs_mounted {
+        kprintln!(
+            "  [warn] RSFS is not mounted; run 'storage' to inspect devices and 'format' as root for a blank RSFS partition"
+        );
+    }
+    if fs_mounted && !fs_writable && !users::initialized() {
+        kprintln!(
+            "  [warn] RSFS is read-only; first-boot account setup needs a writable volume"
+        );
     }
     kprintln!();
     kprintln!("  type 'help' for commands");

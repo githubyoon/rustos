@@ -8,10 +8,12 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU32, Ordering};
+use spin::Mutex;
 
 const DB_PATH: &str = "/etc/passwd";
 static CURRENT_UID: AtomicU32 = AtomicU32::new(0);
 static CURRENT_GID: AtomicU32 = AtomicU32::new(0);
+static CURRENT_NAME: Mutex<Option<String>> = Mutex::new(None);
 
 #[derive(Clone)]
 pub struct Account {
@@ -174,9 +176,17 @@ pub fn set_password(name: &str, password: &str) -> Result<(), &'static str> {
 pub fn set_current(account: &Account) {
     CURRENT_GID.store(account.gid, Ordering::Release);
     CURRENT_UID.store(account.uid, Ordering::Release);
+    *CURRENT_NAME.lock() = Some(account.name.clone());
 }
 
 pub fn current_uid() -> u32 { CURRENT_UID.load(Ordering::Acquire) }
 pub fn current_gid() -> u32 { CURRENT_GID.load(Ordering::Acquire) }
-pub fn current_name() -> String { account_by_uid(current_uid()).map(|a| a.name).unwrap_or_else(|| "root".to_string()) }
+pub fn current_name() -> String {
+    if let Some(name) = CURRENT_NAME.lock().clone() {
+        return name;
+    }
+    account_by_uid(current_uid())
+        .map(|a| a.name)
+        .unwrap_or_else(|| "root".to_string())
+}
 
