@@ -276,8 +276,13 @@ UEFI (OVMF/実ファームウェア) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main`
 ```
 
 - `scripts/mkvmware.sh` は `target/rustos-efi.img` を `qemu-img` で `adapter_type=ide` の
-  VMDK に変換し VMX を作成します。カーネルの ATA PIO ドライバが IDE ディスクを読むため、
-  VMDK は必ず `ide0:0` に接続してください (SCSI に接続すると RSFS がマウントされません)。
+  VMDK に変換し VMX を作成します。バンドルはレガシー ATA PIO バックエンドで動作し、
+  ファームウェアの Block I/O や Boot Services の維持に依存しないよう VMDK を `ide0:0` に
+  接続します。VMware のファームウェアは仮想コントローラーとファームウェアのバージョンに
+  応じて SATA、NVMe、SCSI ディスクを UEFI Block I/O として公開する場合がありますが、
+  この経路はファームウェア依存で、このバンドルでは検証していません。ディスクが検出
+  されない場合は `disk`/`storage` で確認し `ide0:0` に接続してください。ネイティブの
+  NVMe/AHCI/SCSI ドライバーは実装されていません。
 - `scripts/mkefiiso.py` は `EFI/BOOT/BOOTX64.EFI` を含む 4 MiB FAT16 El Torito ブート
   イメージを作り、VMware バンドルの `mkisofs` (なければシステムの `mkisofs`/`genisoimage`/
   `xorriso`) で ISO を作成して El Torito プラットフォーム ID を EFI (`0xEF`) にパッチします。

@@ -278,9 +278,13 @@ UEFI (OVMF/실제 펌웨어) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/
 ```
 
 - `scripts/mkvmware.sh`는 `target/rustos-efi.img`를 `qemu-img`로
-  `adapter_type=ide` VMDK로 변환하고 VMX를 작성합니다. RSFS가 커널의 ATA PIO
-  드라이버로 IDE 디스크를 읽으므로 VMDK는 반드시 `ide0:0`에 연결해야 하며,
-  SCSI 컨트롤러에 연결하면 RSFS가 마운트되지 않습니다.
+  `adapter_type=ide` VMDK로 변환하고 VMX를 작성합니다. 번들은 레거시 ATA PIO
+  백엔드로 동작하며 펌웨어 Block I/O나 Boot Services 유지에 의존하지 않도록
+  VMDK를 `ide0:0`에 연결합니다. VMware 펌웨어는 가상 컨트롤러와 펌웨어 버전에
+  따라 SATA, NVMe 또는 SCSI 디스크를 UEFI Block I/O로 노출할 수도 있지만, 이
+  경로는 펌웨어 의존적이며 이 번들에서 검증되지 않았습니다. 디스크가 감지되지
+  않으면 `disk`/`storage`로 확인하고 `ide0:0`에 연결하십시오. 네이티브
+  NVMe/AHCI/SCSI 드라이버는 구현되지 않았습니다.
 - `scripts/mkefiiso.py`는 `EFI/BOOT/BOOTX64.EFI`를 담은 4 MiB FAT16 El Torito
   부팅 이미지를 만들고, VMware 번들 `mkisofs`(없으면 시스템 `mkisofs`/`genisoimage`/
   `xorriso`)로 ISO를 만든 뒤 El Torito 플랫폼 ID를 EFI(`0xEF`)로 패치합니다.

@@ -243,8 +243,11 @@ UEFI (OVMF / 真实固件) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/ma
 ```
 
 - `scripts/mkvmware.sh` 使用 `qemu-img` 将 `target/rustos-efi.img` 转换为
-  `adapter_type=ide` 的 VMDK 并写入 VMX。由于内核通过 ATA PIO 驱动读取 IDE 磁盘，
-  VMDK 必须附加到 `ide0:0`；附加到 SCSI 控制器会导致 RSFS 无法挂载。
+  `adapter_type=ide` 的 VMDK 并写入 VMX。此包将 VMDK 附加到 `ide0:0`，因为该路径使用
+  旧式 ATA PIO 后端，不依赖固件 Block I/O 或保持 Boot Services 存活。根据虚拟控制器
+  和固件版本，VMware 固件也可能通过 UEFI Block I/O 暴露 SATA、NVMe 或 SCSI 磁盘，
+  但该路径取决于固件，且未在此包中验证；如果未检测到磁盘，请检查 `disk`/`storage`
+  并附加到 `ide0:0`。原生 NVMe/AHCI/SCSI 驱动尚未实现。
 - `scripts/mkefiiso.py` 构建包含 `EFI/BOOT/BOOTX64.EFI` 的 4 MiB FAT16 El Torito
   启动镜像，并通过 VMware 自带的 `mkisofs` (或系统的 `mkisofs`/`genisoimage`/`xorriso`)
   创建 ISO，然后将 El Torito 平台 ID 修补为 EFI (`0xEF`)。ISO 没有 RSFS 分区，

@@ -324,9 +324,13 @@ Pruebas de almacenamiento (matriz QEMU/OVMF): `python3 scripts/test_storage.py [
 ```
 
 - `scripts/mkvmware.sh` convierte `target/rustos-efi.img` en un VMDK
-  `adapter_type=ide` con `qemu-img` y escribe el VMX. Como el kernel lee los discos IDE a
-  través de su controlador ATA PIO, el VMDK debe conectarse a `ide0:0`; conectarlo a un
-  controlador SCSI impide que se monte RSFS.
+  `adapter_type=ide` con `qemu-img` y escribe el VMX. El paquete conecta el VMDK a
+  `ide0:0` porque esa ruta funciona con el backend ATA PIO heredado sin depender de
+  UEFI Block I/O ni de mantener activos los Boot Services. El firmware de VMware también
+  puede exponer discos SATA, NVMe o SCSI mediante UEFI Block I/O según el controlador
+  virtual y la versión del firmware, pero esa ruta depende del firmware y no está
+  verificada en este paquete; si no se detecta un disco, revise `disk`/`storage` y
+  conéctelo a `ide0:0`. Los controladores nativos NVMe/AHCI/SCSI no están implementados.
 - `scripts/mkefiiso.py` construye una imagen de arranque El Torito FAT16 de 4 MiB con
   `EFI/BOOT/BOOTX64.EFI` y crea la ISO con el `mkisofs` incluido en VMware (o el
   `mkisofs`/`genisoimage`/`xorriso` del sistema), luego parchea el ID de plataforma El

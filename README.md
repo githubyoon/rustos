@@ -321,9 +321,14 @@ Storage tests (QEMU/OVMF matrix): `python3 scripts/test_storage.py [TEST ...]`
 ```
 
 - `scripts/mkvmware.sh` converts `target/rustos-efi.img` to an
-  `adapter_type=ide` VMDK with `qemu-img` and writes the VMX. Because the kernel
-  reads IDE disks through its ATA PIO driver, the VMDK must be attached to
-  `ide0:0`; attaching it to a SCSI controller prevents RSFS from mounting.
+  `adapter_type=ide` VMDK with `qemu-img` and writes the VMX. The bundle
+  attaches the VMDK to `ide0:0` because that path works with the legacy ATA PIO
+  backend without relying on firmware Block I/O or keeping Boot Services alive.
+  VMware firmware may also expose SATA, NVMe, or SCSI disks through UEFI Block
+  I/O depending on the virtual controller and firmware version, but that path
+  is firmware-dependent and not verified for this bundle; if a disk is not
+  detected, check `disk`/`storage` and attach it to `ide0:0`. Native
+  NVMe/AHCI/SCSI drivers are not implemented.
 - `scripts/mkefiiso.py` builds a 4 MiB FAT16 El Torito boot image containing
   `EFI/BOOT/BOOTX64.EFI` and creates the ISO via VMware's bundled `mkisofs` (or
   system `mkisofs`/`genisoimage`/`xorriso`), then patches the El Torito platform

@@ -5,9 +5,12 @@
 #   target/rustos.iso                 (UEFI El Torito bootable ISO)
 #   target/vmware/RustOS/RustOS.iso   (copy for convenience)
 #
-# Run ./build.sh --release first.  RSFS needs an ATA/IDE disk, so the VMDK is
-# attached to ide0:0 (the default SCSI controller is not supported by the
-# kernel's ATA PIO driver).
+# Run ./build.sh --release first.  The bundle attaches the VMDK to ide0:0
+# because that path works with the kernel's legacy ATA PIO backend without
+# relying on firmware Block I/O or keeping Boot Services alive.  Firmware-
+# exposed SATA/NVMe/USB/SCSI disks may work through UEFI Block I/O depending on
+# the virtual controller and firmware, but native NVMe/AHCI/SCSI drivers are
+# not implemented; use `disk`/`storage` to check detection.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
