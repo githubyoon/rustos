@@ -143,20 +143,30 @@ UEFI (OVMF / firmware real) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/m
     `chmod`, y solo root puede cambiar la propiedad. `ls -l` y `stat` muestran los permisos e
     IDs guardados. `format`/`mkfs` requieren root.
   - Capa de almacenamiento: `src/block.rs` expone sectores lógicos de 512 bytes a RSFS
-    con dos backends: UEFI Block I/O (NVMe, SATA/AHCI y almacenamiento USB expuestos por
-    el firmware) y ATA PIO legacy del maestro primario (LBA28 multisector
-    `REP INSW/OUTSW`, para QEMU/IDE y rutas que salen de Boot Services). Los dispositivos
-    de bloque lógico de 512 bytes, 2Kn y 4Kn se admiten mediante un adaptador de 512 bytes;
-    los medios 4Kn usan lectura-modificación-escritura para actualizaciones parciales sin
-    cambiar el diseño RSFS v1. Se detectan y notifican medios de solo lectura, cambios de
-    medio extraíble, vaciado de caché de escritura y errores de E/S. UEFI Block I/O mantiene
-    Boot Services activo y nunca se llama tras `ExitBootServices()`; el ATA nativo sigue
-    disponible en la ruta Bochs VBE que los finaliza. No hay drivers nativos de controladora
-    NVMe/AHCI/USB, así que el soporte se limita a dispositivos que el firmware expone como
-    UEFI Block I/O. La entrada USB admite teclados y ratones HID boot expuestos por el
-    firmware mediante sondeo síncrono de `EFI_USB_IO_PROTOCOL` mientras Boot Services
-    siguen activos. Esta ruta es experimental y depende de la implementación del
-    controlador USB y del protocolo HID del firmware.
+    con tres backends: UEFI Block I/O (NVMe, SATA/AHCI y almacenamiento USB expuestos por
+    el firmware), ATA PIO legacy del maestro primario (LBA28 multisector
+    `REP INSW/OUTSW`, para QEMU/IDE y rutas que salen de Boot Services) y un respaldo
+    nativo PCIe NVMe por sondeo (`src/nvme.rs`) para controladoras que el firmware no
+    expone como Block I/O utilizable. Los dispositivos de bloque lógico de 512 bytes, 2Kn
+    y 4Kn se admiten mediante un adaptador de 512 bytes; los medios 4Kn usan
+    lectura-modificación-escritura para actualizaciones parciales sin cambiar el diseño
+    RSFS v1. Se detectan y notifican medios de solo lectura, cambios de medio extraíble,
+    vaciado de caché de escritura y errores de E/S. UEFI Block I/O mantiene Boot Services
+    activo y nunca se llama tras `ExitBootServices()`; el ATA nativo y el respaldo nativo
+    NVMe siguen disponibles en las rutas que los finalizan. El driver NVMe nativo cubre un
+    espacio de nombres activo y una cola de E/S por sondeo por controladora, un tamaño de
+    página de controladora de 4 KiB, una ventana DMA de 8 KiB, y no admite MSI/MSI-X,
+    mapeo IOMMU ni recuperación por extracción en caliente/reinicio; las controladoras
+    añadidas en caliente se detectan con `storage rescan` si el puente superior tiene una
+    ventana de memoria libre. Las controladoras ya utilizables mediante Block I/O del
+    firmware se dejan al firmware. No hay drivers nativos
+    de controladora AHCI/SCSI/USB, así que esos dispositivos siguen dependiendo de UEFI
+    Block I/O del firmware. Como ayuda de prueba, compile con
+    `./build.sh --features force-native-nvme` para ejercitar el respaldo nativo. La entrada
+    USB admite teclados y ratones HID boot expuestos por el firmware mediante sondeo
+    síncrono de `EFI_USB_IO_PROTOCOL` mientras Boot Services siguen activos. Esta ruta es
+    experimental y depende de la implementación del controlador USB y del protocolo HID
+    del firmware.
   - Cachea en memoria la tabla de entradas de directorio (32 KiB) y la FAT, por lo que las
     consultas de `ls`/`stat`/`cat` no tocan el disco; la lectura/escritura/copia de archivos
     transfiere bloques contiguos en lotes multisector. El formateo/montaje/volcado de FAT
@@ -310,7 +320,12 @@ UEFI (OVMF / firmware real) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/m
 ```
 
 Pruebas de almacenamiento (matriz QEMU/OVMF): `python3 scripts/test_storage.py [TEST ...]`
-— `python3 scripts/test_storage.py --list` lista los casos.
+— `python3 scripts/test_storage.py --list` lista los casos. Los casos
+`native_nvme_512`, `native_nvme_4kn` y `native_nvme_hotplug` compilan un EFI
+debug aparte con `--features force-native-nvme` (o usan
+`RUSTOS_NATIVE_NVME_EFI`) y verifican el respaldo nativo tras
+`ExitBootServices()`, incluida la detección de conexión en caliente mediante
+`storage rescan`.
 
 ### Paquete VMware / ISO de arranque UEFI
 
@@ -330,7 +345,9 @@ Pruebas de almacenamiento (matriz QEMU/OVMF): `python3 scripts/test_storage.py [
   puede exponer discos SATA, NVMe o SCSI mediante UEFI Block I/O según el controlador
   virtual y la versión del firmware, pero esa ruta depende del firmware y no está
   verificada en este paquete; si no se detecta un disco, revise `disk`/`storage` y
-  conéctelo a `ide0:0`. Los controladores nativos NVMe/AHCI/SCSI no están implementados.
+  conéctelo a `ide0:0`. Existe un respaldo nativo NVMe para controladoras no expuestas
+  por el firmware, pero el NVMe de VMware no está verificado y los controladores nativos
+  AHCI/SCSI no están implementados.
 - `scripts/mkefiiso.py` construye una imagen de arranque El Torito FAT16 de 4 MiB con
   `EFI/BOOT/BOOTX64.EFI` y crea la ISO con el `mkisofs` incluido en VMware (o el
   `mkisofs`/`genisoimage`/`xorriso` del sistema), luego parchea el ID de plataforma El
@@ -491,7 +508,8 @@ src/vmmouse.rs        # QEMU vmmouse absolute coordinate pointer driver (sysv64 
 src/rtc.rs            # CMOS RTC read/set (UIP check + consecutive snapshot validation, BCD/12/24h)
 src/vbe.rs            # Bochs VBE DISPI arbitrary resolution runtime switching (VRAM/alignment checks, restore on failure)
 src/cpu.rs            # CPUID probe (vendor/brand/features/hypervisor)
-src/block.rs          # 512-byte block layer: UEFI Block I/O + ATA PIO backends, 4Kn RMW adapter, diagnostics
+src/block.rs          # 512-byte block layer: UEFI Block I/O + ATA PIO + native NVMe backends, 4Kn RMW adapter, diagnostics
+src/nvme.rs           # native PCIe NVMe fallback (polling admin/I/O queues, identify, read/write/flush)
 src/ata.rs            # legacy primary-master ATA PIO backend (LBA28 multi-sector PIO, cache flush)
 src/rsfs.rs           # RSFS filesystem (GPT discovery/read-only probe/format/mount, FAT/directory cache, paths/folders, permissions/owner/group metadata, batch I/O, read/write/delete/df/fsck)
 src/config.rs         # per-user /config/<user> settings (res/scale/wallpaper/aliases/history/clipboard, 0700/0600, reload after su)
@@ -507,7 +525,7 @@ src/coreutils/extra.rs # arch, chmod/chown/chgrp/chcon, install, kill, link/ln, 
 src/coreutils/more.rs  # csplit, fmt, pr, ptx, tsort
 src/allocator.rs      # 2 MiB static heap
 scripts/mkimg.py      # GPT + FAT32 ESP + explicit blank RSFS partition image generator (no external tools needed)
-scripts/test_storage.py # QEMU/OVMF storage test matrix (ATA/NVMe/AHCI/USB, 512B/4Kn, errors, Boot Services)
+scripts/test_storage.py # QEMU/OVMF storage test matrix (ATA/UEFI NVMe/AHCI/USB, native NVMe, 512B/4Kn, errors, Boot Services)
 scripts/mkvmware.sh   # generate VMware VMDK + VMX + boot ISO bundle
 scripts/mkefiiso.py   # FAT16 El Torito EFI boot ISO generator (patches platform ID)
 build.sh / run.sh / run-gui.sh

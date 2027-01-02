@@ -37,6 +37,7 @@ mod input;
 mod interrupts;
 mod keyboard;
 mod mouse;
+mod nvme;
 mod rsfs;
 mod rtc;
 mod serial;

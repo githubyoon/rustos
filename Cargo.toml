@@ -16,6 +16,9 @@ x86_64 = "0.15.5"
 # Testing aid: ignore Bochs VBE even under QEMU to exercise the real-hardware
 # UEFI GOP runtime mode-switching path (keeps Boot Services alive).
 force-gop = []
+# Testing aid: ignore firmware-exposed NVMe Block I/O handles so the native
+# PCIe NVMe polling fallback is exercised (useful in QEMU/OVMF tests).
+force-native-nvme = []
 
 [profile.dev]
 panic = "abort"

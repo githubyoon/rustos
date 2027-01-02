@@ -1,5 +1,19 @@
 # Storage support for real UEFI hardware
 
+## Status
+
+- The common block layer (`src/block.rs`), UEFI Block I/O backend, legacy ATA
+  PIO backend, safe GPT/RSFS discovery, explicit root format, 512-byte/4Kn
+  adapter, diagnostics, and USB HID boot input are implemented and covered by
+  `scripts/test_storage.py`.
+- The native PCIe NVMe polling fallback (`src/nvme.rs`) is implemented for
+  controllers firmware does not expose as usable Block I/O, including
+  post-`ExitBootServices()` operation and runtime hotplug discovery through
+  `storage rescan`. Its controller/namespace/queue/IOMMU limits are documented
+  in the READMEs.
+- Native AHCI and USB mass-storage drivers remain unimplemented; those devices
+  rely on firmware UEFI Block I/O.
+
 ## Goal
 
 Boot RustOS on x86_64 UEFI PCs with storage that the firmware can expose,

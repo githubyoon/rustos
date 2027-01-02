@@ -4,9 +4,17 @@
 Builds disposable GPT + FAT32 boot images and RSFS test volumes, then boots
 the current target/esp/EFI/BOOT/BOOTX64.EFI headlessly under QEMU/OVMF and
 drives the shell over COM1.  The tests cover legacy ATA PIO, UEFI Block I/O
-on NVMe/AHCI/USB, USB HID boot keyboard/mouse input, separate boot/data disks,
-512-byte/2Kn/4Kn media, read-only CD-ROM, removable-media swaps, explicit format
-safety, I/O error injection, flush failures, and the ExitBootServices boundary.
+on NVMe/AHCI/USB, the native PCIe NVMe fallback after ExitBootServices, USB HID
+boot keyboard/mouse input, separate boot/data disks, 512-byte/2Kn/4Kn media,
+read-only CD-ROM, removable-media swaps, explicit format safety, I/O error
+injection, flush failures, and the ExitBootServices boundary.
+
+The native NVMe cases build a separate debug EFI with the
+`force-native-nvme` Cargo feature (or use `RUSTOS_NATIVE_NVME_EFI` if set) so
+the firmware NVMe Block I/O handles are ignored and the native fallback is
+exercised. One case also hotplugs NVMe behind a PCIe root port after
+`ExitBootServices()` and checks that `storage rescan` assigns its BAR and
+finds the controller.
 
 The generated RSFS fixtures contain no account database or credentials; tests
 that need a shell without first-boot setup use an unformatted partition or a
@@ -1018,11 +1026,200 @@ def usb_hid_input(case: Path) -> None:
         raise
 
 
+NATIVE_EFI_CACHE: bytes | None = None
+
+
+def native_nvme_efi() -> bytes:
+    """Return an EFI image built with `force-native-nvme` (cached per run)."""
+    global NATIVE_EFI_CACHE
+    if NATIVE_EFI_CACHE is not None:
+        return NATIVE_EFI_CACHE
+    override = os.environ.get("RUSTOS_NATIVE_NVME_EFI")
+    if override:
+        NATIVE_EFI_CACHE = Path(override).read_bytes()
+        return NATIVE_EFI_CACHE
+    if shutil.which("cargo") is None:
+        raise RuntimeError(
+            "cargo not found; build with --features force-native-nvme and set "
+            "RUSTOS_NATIVE_NVME_EFI"
+        )
+    result = subprocess.run(
+        [
+            "cargo",
+            "build",
+            "--target",
+            "x86_64-unknown-uefi",
+            "--features",
+            "force-native-nvme",
+        ],
+        cwd=ROOT,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    if result.returncode != 0:
+        raise RuntimeError(
+            "native NVMe test build failed:\n" + result.stdout[-3000:]
+        )
+    efi = ROOT / "target" / "x86_64-unknown-uefi" / "debug" / "rustos.efi"
+    if not efi.is_file():
+        raise RuntimeError(f"native NVMe test EFI not found at {efi}")
+    NATIVE_EFI_CACHE = efi.read_bytes()
+    return NATIVE_EFI_CACHE
+
+
+def native_nvme_512(case: Path) -> None:
+    efi = native_nvme_efi()
+    boot = case / "bootonly.img"
+    boot.write_bytes(build_bootonly(efi))
+    data = case / "native512.img"
+    data.write_bytes(build_data_disk(bytes(RSFS_BYTES), SECTOR))
+    text, _ = boot_test(
+        case,
+        [
+            "-machine",
+            "pc",
+        ]
+        + disk_args(boot)
+        + [
+            "-drive",
+            f"if=none,id=data,format=raw,file={data}",
+            "-device",
+            "nvme,drive=data,serial=RUSTOSNATIVE512",
+        ],
+        [
+            "storage",
+            "format",
+            "save nvme.txt native-ok",
+            "sync",
+            "cat nvme.txt",
+            "storage rescan",
+            "cat nvme.txt",
+            "storage",
+        ],
+    )
+    require("exiting boot services" in text, "native NVMe test did not exit Boot Services", text)
+    require("boot services: exited" in text, "Boot Services not reported exited", text)
+    require("Native NVMe / PCI NVMe" in text, "native NVMe backend not reported", text)
+    require("512 B blocks" in text, "native 512-byte block size not reported", text)
+    require("format: formatted RSFS" in text, "explicit format on native NVMe failed", text)
+    require("rescan complete, RSFS mounted" in text, "native NVMe rescan/remount failed", text)
+    after_rescan = text.split("rescan complete, RSFS mounted", 1)[-1]
+    require("native-ok" in after_rescan, "native NVMe file lost after rescan", text)
+    data_bytes = rsfs_read_file(data.read_bytes(), SECTOR, 2048, "nvme.txt")
+    require(data_bytes == b"native-ok", f"host native NVMe RSFS mismatch: {data_bytes!r}", text)
+
+
+def native_nvme_4kn(case: Path) -> None:
+    efi = native_nvme_efi()
+    boot = case / "bootonly.img"
+    boot.write_bytes(build_bootonly(efi))
+    data = case / "native4k.img"
+    data.write_bytes(build_data_disk(bytes(RSFS_BYTES), 4096))
+    text, _ = boot_test(
+        case,
+        [
+            "-machine",
+            "pc",
+        ]
+        + disk_args(boot)
+        + [
+            "-drive",
+            f"if=none,id=data,format=raw,file={data}",
+            "-device",
+            "nvme,drive=data,serial=RUSTOSNATIVE4K,logical_block_size=4096,physical_block_size=4096",
+        ],
+        [
+            "storage",
+            "format",
+            "save a.txt alpha",
+            "save b.txt beta",
+            "append a.txt +more",
+            "sync",
+            "cat a.txt",
+            "cat b.txt",
+        ],
+    )
+    require("Native NVMe / PCI NVMe" in text, "native 4Kn NVMe backend not reported", text)
+    require("4096 B blocks" in text, "native 4Kn block size not reported", text)
+    require("format: formatted RSFS" in text, "format on native 4Kn failed", text)
+    require("alpha+more" in text, "native 4Kn append/read failed", text)
+    require("beta" in text, "native 4Kn second file failed", text)
+    raw = data.read_bytes()
+    got_a = rsfs_read_file(raw, 4096, 2048, "a.txt")
+    got_b = rsfs_read_file(raw, 4096, 2048, "b.txt")
+    require(got_a == b"alpha+more", f"native 4Kn a.txt mismatch: {got_a!r}", text)
+    require(got_b == b"beta", f"native 4Kn neighboring file damaged: {got_b!r}", text)
+
+
+def native_nvme_hotplug(case: Path) -> None:
+    """Hotplug NVMe after ExitBootServices and discover it via rescan."""
+    efi = native_nvme_efi()
+    boot = case / "bootonly.img"
+    boot.write_bytes(build_bootonly(efi))
+    data = case / "nativehot.img"
+    data.write_bytes(build_data_disk(bytes(RSFS_BYTES), SECTOR))
+    session = QemuSession(
+        case,
+        [
+            "-machine",
+            "pc",
+        ]
+        + disk_args(boot)
+        + [
+            "-device",
+            "pcie-root-port,id=rp1,chassis=1,slot=0",
+            "-drive",
+            f"if=none,id=data,format=raw,file={data}",
+        ],
+        monitor=True,
+    )
+    try:
+        require(session.wait_prompt(20.0), "hotplug shell prompt not reached", session.text())
+        session.run("storage")
+        before = session.text()
+        require("boot services: exited" in before,
+                "hotplug test did not exit Boot Services", before)
+        require("Native NVMe / PCI NVMe" not in before,
+                "NVMe present before hotplug", before)
+        session.hmp(
+            "device_add nvme,drive=data,serial=RUSTOSHOTPLUG,bus=rp1,id=nvme0"
+        )
+        session.run("storage rescan", timeout=30.0)
+        session.run("format")
+        session.run("save hot.txt hotplug-ok")
+        session.run("sync")
+        session.run("cat hot.txt")
+        text = session.text()
+        session.run("shutdown", expect_prompt=False)
+        text, _ = session.finish()
+    except Exception:
+        try:
+            session.finish()
+        except Exception:
+            pass
+        raise
+    after = text.split("storage rescan", 1)[-1]
+    require("Native NVMe / PCI NVMe" in after,
+            "hotplugged native NVMe controller not discovered", text)
+    require("512 B blocks" in after,
+            "hotplugged native NVMe block size not reported", text)
+    require("format: formatted RSFS" in after,
+            "explicit format on hotplugged native NVMe failed", text)
+    require("hotplug-ok" in after, "hotplugged native NVMe I/O failed", text)
+    got = rsfs_read_file(data.read_bytes(), SECTOR, 2048, "hot.txt")
+    require(got == b"hotplug-ok",
+            f"host hotplug native NVMe RSFS mismatch: {got!r}", text)
+
+
 TESTS = [
     ("legacy_ata_boundary", legacy_ata_boundary),
     ("missing_rsfs", missing_rsfs),
     ("nvme_512_separate", nvme_512_separate),
     ("nvme_4kn_rmw", nvme_4kn_rmw),
+    ("native_nvme_512", native_nvme_512),
+    ("native_nvme_4kn", native_nvme_4kn),
+    ("native_nvme_hotplug", native_nvme_hotplug),
     ("ahci_sata_data", ahci_sata_data),
     ("usb_storage_data", usb_storage_data),
     ("read_only_2kn_cd", read_only_2kn_cd),

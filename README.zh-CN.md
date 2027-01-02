@@ -107,16 +107,21 @@ UEFI (OVMF / 真实固件) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/ma
     所有者或 root 可以 `chmod`，只有 root 可以更改所有权。`ls -l` 和 `stat` 显示存储的
     权限和 ID。`format`/`mkfs` 需要 root。
   - 存储层：`src/block.rs` 向 RSFS 提供 512 字节逻辑扇区，后端包括 UEFI Block I/O
-    (固件暴露的 NVMe、SATA/AHCI 和 USB 大容量存储) 与旧式 primary-master ATA PIO
-    (LBA28 多扇区 `REP INSW/OUTSW`，用于 QEMU/IDE 及退出 Boot Services 的路径)。
-    通过 512 字节适配器支持 512B/2Kn/4Kn 逻辑块设备；4Kn 介质的子块更新使用
-    读-改-写，RSFS v1 磁盘布局保持不变。检测并报告只读介质、可移动介质更换、
+    (固件暴露的 NVMe、SATA/AHCI 和 USB 大容量存储)、旧式 primary-master ATA PIO
+    (LBA28 多扇区 `REP INSW/OUTSW`，用于 QEMU/IDE 及退出 Boot Services 的路径)，以及
+    针对固件未暴露为可用 Block I/O 的控制器提供的轮询式原生 PCIe NVMe 回退
+    (`src/nvme.rs`)。通过 512 字节适配器支持 512B/2Kn/4Kn 逻辑块设备；4Kn 介质的子块
+    更新使用读-改-写，RSFS v1 磁盘布局保持不变。检测并报告只读介质、可移动介质更换、
     写缓存刷新和 I/O 错误。UEFI Block I/O 会保持 Boot Services 存活，绝不在
-    `ExitBootServices()` 后调用；在退出 Boot Services 的 Bochs VBE 路径上仍可使用
-    原生 ATA。未实现原生 NVMe/AHCI/USB 控制器驱动，因此仅支持固件通过 UEFI
-    Block I/O 暴露的设备。Boot Services 仍处于活动状态时，USB 输入通过同步轮询
-    `EFI_USB_IO_PROTOCOL` 支持固件暴露的 HID boot 键盘和鼠标。此路径仍属实验性，具体行为
-    取决于固件的 USB 控制器和 HID 协议实现。
+    `ExitBootServices()` 后调用；原生 ATA 与原生 NVMe 回退在退出 Boot Services 的路径上
+    仍可使用。原生 NVMe 驱动每个控制器支持一个活动命名空间和一个轮询 I/O 队列，使用
+    4 KiB 控制器页大小和 8 KiB DMA 传输窗口，不支持 MSI/MSI-X、IOMMU 映射或热移除/
+    复位恢复；如果上游桥有可用内存窗口，运行时添加的控制器可由 `storage rescan` 发现。
+    已可通过固件 Block I/O 使用的控制器仍交由固件管理。未实现原生
+    AHCI/SCSI/USB 控制器驱动，因此这些设备仍依赖固件的 UEFI Block I/O。作为测试辅助，
+    可使用 `./build.sh --features force-native-nvme` 构建以运行原生回退。Boot Services
+    仍处于活动状态时，USB 输入通过同步轮询 `EFI_USB_IO_PROTOCOL` 支持固件暴露的 HID
+    boot 键盘和鼠标。此路径仍属实验性，具体行为取决于固件的 USB 控制器和 HID 协议实现。
   - 在内存中缓存目录项表 (32 KiB) 和 FAT，因此 `ls`/`stat`/`cat` 查询不访问磁盘；
     文件读/写/复制以多扇区批次传输连续块。格式化/挂载/FAT 刷新也批量处理连续扇区，
     `df` 增量跟踪已用块。保存/复制 1 MiB 的 `DRAW.BMP` 只需几十毫秒。
@@ -230,6 +235,10 @@ UEFI (OVMF / 真实固件) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/ma
 
 存储测试 (QEMU/OVMF 矩阵)：`python3 scripts/test_storage.py [TEST ...]`
 — `python3 scripts/test_storage.py --list` 可列出测试用例。
+`native_nvme_512`、`native_nvme_4kn` 和 `native_nvme_hotplug` 用例会使用
+`--features force-native-nvme` 构建单独的 debug EFI（或使用
+`RUSTOS_NATIVE_NVME_EFI`），并验证 `ExitBootServices()` 之后的原生回退路径以及
+`storage rescan` 的热插拔发现。
 
 ### VMware 包 / UEFI 启动 ISO
 
@@ -247,7 +256,8 @@ UEFI (OVMF / 真实固件) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/ma
   旧式 ATA PIO 后端，不依赖固件 Block I/O 或保持 Boot Services 存活。根据虚拟控制器
   和固件版本，VMware 固件也可能通过 UEFI Block I/O 暴露 SATA、NVMe 或 SCSI 磁盘，
   但该路径取决于固件，且未在此包中验证；如果未检测到磁盘，请检查 `disk`/`storage`
-  并附加到 `ide0:0`。原生 NVMe/AHCI/SCSI 驱动尚未实现。
+  并附加到 `ide0:0`。针对固件未暴露控制器的原生 NVMe 回退已存在，但 VMware NVMe
+  尚未验证，原生 AHCI/SCSI 驱动尚未实现。
 - `scripts/mkefiiso.py` 构建包含 `EFI/BOOT/BOOTX64.EFI` 的 4 MiB FAT16 El Torito
   启动镜像，并通过 VMware 自带的 `mkisofs` (或系统的 `mkisofs`/`genisoimage`/`xorriso`)
   创建 ISO，然后将 El Torito 平台 ID 修补为 EFI (`0xEF`)。ISO 没有 RSFS 分区，
@@ -397,7 +407,8 @@ src/vmmouse.rs        # QEMU vmmouse 绝对坐标指针驱动 (sysv64 ABI)
 src/rtc.rs            # CMOS RTC 读取/设置 (UIP 检查 + 连续快照验证，BCD/12/24 小时)
 src/vbe.rs            # Bochs VBE DISPI 任意分辨率运行时切换 (VRAM/对齐检查，失败时恢复)
 src/cpu.rs            # CPUID 探测 (厂商/品牌/特性/虚拟机监控器)
-src/block.rs          # 512 字节块层：UEFI Block I/O + ATA PIO 后端、4Kn RMW 适配器、诊断
+src/block.rs          # 512 字节块层：UEFI Block I/O + ATA PIO + 原生 NVMe 后端、4Kn RMW 适配器、诊断
+src/nvme.rs           # 原生 PCIe NVMe 回退 (轮询 admin/I/O 队列、identify、读/写/刷新)
 src/ata.rs            # 旧式 primary-master ATA PIO 后端 (LBA28 多扇区 PIO、缓存刷新)
 src/rsfs.rs           # RSFS 文件系统 (GPT 发现/只读探测/格式化/挂载、FAT/目录缓存、路径/文件夹、权限/所有者/组元数据、批量 I/O、读/写/删除/df/fsck)
 src/config.rs         # 按用户的 /config/<user> 设置 (res/scale/wallpaper/aliases/history/clipboard，0700/0600，su 后重新加载)
@@ -413,7 +424,7 @@ src/coreutils/extra.rs # arch, chmod/chown/chgrp/chcon, install, kill, link/ln, 
 src/coreutils/more.rs  # csplit, fmt, pr, ptx, tsort
 src/allocator.rs      # 2 MiB 静态堆
 scripts/mkimg.py      # GPT + FAT32 ESP + 显式空白 RSFS 分区镜像生成器 (无需外部工具)
-scripts/test_storage.py # QEMU/OVMF 存储测试矩阵 (ATA/NVMe/AHCI/USB、512B/4Kn、错误、Boot Services)
+scripts/test_storage.py # QEMU/OVMF 存储测试矩阵 (ATA/UEFI NVMe/AHCI/USB、原生 NVMe、512B/4Kn、错误、Boot Services)
 scripts/mkvmware.sh   # 生成 VMware VMDK + VMX + 启动 ISO 包
 scripts/mkefiiso.py   # FAT16 El Torito EFI 启动 ISO 生成器 (修补平台 ID)
 build.sh / run.sh / run-gui.sh

@@ -123,18 +123,27 @@ UEFI (OVMF/実ファームウェア) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main`
     `chmod` は所有者または root のみ、所有権変更は root のみが実行できます。`ls -l` と
     `stat` は保存された権限と ID を表示します。`format`/`mkfs` は root のみ実行できます。
   - ストレージ層: `src/block.rs` が RSFS に 512 バイト論理セクターを提供します。バックエンドは
-    UEFI Block I/O (ファームウェアが公開する NVMe、SATA/AHCI、USB マスストレージ) と
+    UEFI Block I/O (ファームウェアが公開する NVMe、SATA/AHCI、USB マスストレージ)、
     レガシー primary-master ATA PIO (LBA28 マルチセクター `REP INSW/OUTSW`、QEMU/IDE および
-    Boot Services を終了する経路用) です。512 バイト/2Kn/4Kn 論理ブロックデバイスを 512 バイト
-    アダプターで対応し、4Kn メディアの部分ブロック更新は読み取り-変更-書き込みを使い、
-    RSFS v1 のオンディスクレイアウトは変えません。読み取り専用メディア、リムーバブルメディアの
-    交換、書き込みキャッシュのフラッシュ、I/O エラーを検出して報告します。UEFI Block I/O は
-    Boot Services を維持し、`ExitBootServices()` 後には決して呼びません。ネイティブ ATA は
-    Boot Services を終了する Bochs VBE 経路で引き続き利用できます。ネイティブ NVMe/AHCI/USB
-    コントローラードライバーは未実装のため、ストレージはファームウェアが UEFI Block I/O で
-    公開するデバイスに限られます。USB 入力は Boot Services が有効な間、ファームウェアが公開する
-    HID ブートキーボードとマウスを `EFI_USB_IO_PROTOCOL` の同期ポーリングでサポートします。
-    この経路は実験的で、USB コントローラーと HID プロトコルのファームウェア実装に依存します。
+    Boot Services を終了する経路用)、さらにファームウェアが使用可能な Block I/O として公開しない
+    コントローラー向けのポーリング型ネイティブ PCIe NVMe フォールバック (`src/nvme.rs`) の
+    3 つです。512 バイト/2Kn/4Kn 論理ブロックデバイスを 512 バイトアダプターで対応し、
+    4Kn メディアの部分ブロック更新は読み取り-変更-書き込みを使い、RSFS v1 のオンディスク
+    レイアウトは変えません。読み取り専用メディア、リムーバブルメディアの交換、書き込みキャッシュの
+    フラッシュ、I/O エラーを検出して報告します。UEFI Block I/O は Boot Services を維持し、
+    `ExitBootServices()` 後には決して呼びません。ネイティブ ATA とネイティブ NVMe フォールバックは
+    Boot Services を終了する経路でも引き続き利用できます。ネイティブ NVMe ドライバーは
+    コントローラーごとに 1 つのアクティブ名前空間と 1 つのポーリング I/O キュー、4 KiB の
+    コントローラーページサイズ、8 KiB の DMA 転送ウィンドウに対応し、MSI/MSI-X、IOMMU マッピング、
+    ホットリムーブ/リセット復旧には対応しません。実行時に追加されたコントローラーは、上流ブリッジに
+    空きメモリウィンドウがあれば `storage rescan` で検出します。ファームウェア Block I/O で既に
+    利用可能なコントローラーはファームウェアに任せます。ネイティブ AHCI/SCSI/USB
+    コントローラードライバーは
+    未実装のため、それらのデバイスは引き続きファームウェアの UEFI Block I/O に依存します。
+    テスト用には `./build.sh --features force-native-nvme` でビルドしてネイティブフォールバックを
+    実行できます。USB 入力は Boot Services が有効な間、ファームウェアが公開する HID ブート
+    キーボードとマウスを `EFI_USB_IO_PROTOCOL` の同期ポーリングでサポートします。この経路は
+    実験的で、USB コントローラーと HID プロトコルのファームウェア実装に依存します。
   - ディレクトリエントリテーブル (32 KiB) と FAT をメモリにキャッシュするため、`ls`/`stat`/
     `cat` の参照ではディスクを読まず、ファイルの読み書き/コピーは連続ブロックをマルチセクターで
     転送します。フォーマット/マウント/FAT フラッシュも連続セクターをまとめ、`df` は使用ブロックを
@@ -263,6 +272,10 @@ UEFI (OVMF/実ファームウェア) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main`
 
 ストレージテスト (QEMU/OVMF マトリクス): `python3 scripts/test_storage.py [TEST ...]`
 — `python3 scripts/test_storage.py --list` でケース一覧を表示します。
+`native_nvme_512`、`native_nvme_4kn`、`native_nvme_hotplug` ケースは
+`--features force-native-nvme` で別の debug EFI をビルドするか
+`RUSTOS_NATIVE_NVME_EFI` を指定し、`ExitBootServices()` 後のネイティブフォールバックと
+`storage rescan` によるホットプラグ検出を検証します。
 
 ### VMware バンドル / UEFI ブート ISO
 
@@ -281,8 +294,9 @@ UEFI (OVMF/実ファームウェア) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main`
   接続します。VMware のファームウェアは仮想コントローラーとファームウェアのバージョンに
   応じて SATA、NVMe、SCSI ディスクを UEFI Block I/O として公開する場合がありますが、
   この経路はファームウェア依存で、このバンドルでは検証していません。ディスクが検出
-  されない場合は `disk`/`storage` で確認し `ide0:0` に接続してください。ネイティブの
-  NVMe/AHCI/SCSI ドライバーは実装されていません。
+  されない場合は `disk`/`storage` で確認し `ide0:0` に接続してください。ファームウェアが
+  公開しないコントローラー向けのネイティブ NVMe フォールバックはありますが、VMware の
+  NVMe は未検証で、ネイティブ AHCI/SCSI ドライバーは実装されていません。
 - `scripts/mkefiiso.py` は `EFI/BOOT/BOOTX64.EFI` を含む 4 MiB FAT16 El Torito ブート
   イメージを作り、VMware バンドルの `mkisofs` (なければシステムの `mkisofs`/`genisoimage`/
   `xorriso`) で ISO を作成して El Torito プラットフォーム ID を EFI (`0xEF`) にパッチします。
@@ -433,7 +447,8 @@ src/vmmouse.rs        # QEMU vmmouse 絶対座標ポインタードライバー 
 src/rtc.rs            # CMOS RTC 読み書き (UIP 確認 + 連続スナップショット検証、BCD/12・24 時間)
 src/vbe.rs            # Bochs VBE DISPI 任意解像度実行時切替 (VRAM/アラインメント検証、失敗時復元)
 src/cpu.rs            # CPUID プローブ (ベンダー/ブランド/機能/ハイパーバイザー)
-src/block.rs          # 512 バイトブロック層: UEFI Block I/O + ATA PIO バックエンド、4Kn RMW アダプター、診断
+src/block.rs          # 512 バイトブロック層: UEFI Block I/O + ATA PIO + ネイティブ NVMe バックエンド、4Kn RMW アダプター、診断
+src/nvme.rs           # ネイティブ PCIe NVMe フォールバック (ポーリング admin/I/O キュー、identify、read/write/flush)
 src/ata.rs            # レガシー primary-master ATA PIO バックエンド (LBA28 マルチセクター PIO、キャッシュフラッシュ)
 src/rsfs.rs           # RSFS ファイルシステム (GPT 探索/読み取り専用プローブ/フォーマット/マウント、FAT/ディレクトリキャッシュ、パス/フォルダー、権限/所有者/グループメタデータ、バッチ I/O、読み書き/削除/df/fsck)
 src/config.rs         # ユーザー別 /config/<user> 設定 (res/scale/wallpaper/aliases/history/clipboard、0700/0600、su 後の再適用)
@@ -449,7 +464,7 @@ src/coreutils/extra.rs # arch, chmod/chown/chgrp/chcon, install, kill, link/ln, 
 src/coreutils/more.rs  # csplit, fmt, pr, ptx, tsort
 src/allocator.rs      # 2 MiB 静的ヒープ
 scripts/mkimg.py      # GPT + FAT32 ESP + 明示的な空 RSFS パーティションイメージ生成 (外部ツール不要)
-scripts/test_storage.py # QEMU/OVMF ストレージテストマトリクス (ATA/NVMe/AHCI/USB, 512B/4Kn, エラー, Boot Services)
+scripts/test_storage.py # QEMU/OVMF ストレージテストマトリクス (ATA/UEFI NVMe/AHCI/USB, ネイティブ NVMe, 512B/4Kn, エラー, Boot Services)
 scripts/mkvmware.sh   # VMware 用 VMDK + VMX + ブート ISO バンドル生成
 scripts/mkefiiso.py   # FAT16 El Torito EFI ブート ISO 生成 (プラットフォーム ID パッチ)
 build.sh / run.sh / run-gui.sh

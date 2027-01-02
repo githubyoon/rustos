@@ -145,21 +145,31 @@ UEFI (OVMF / real firmware) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/m
     propriétaire ou root peut `chmod`, et seul root peut changer la propriété. `ls -l` et
     `stat` affichent les permissions et IDs stockés. `format`/`mkfs` requièrent root.
   - Couche de stockage : `src/block.rs` expose à RSFS des secteurs logiques de 512 octets
-    via deux backends : UEFI Block I/O (NVMe, SATA/AHCI et stockage USB exposés par le
-    micrologiciel) et ATA PIO legacy du maître primaire (LBA28 multisecteur
-    `REP INSW/OUTSW`, pour QEMU/IDE et les chemins qui quittent Boot Services). Les
-    périphériques à blocs logiques de 512 octets, 2Kn et 4Kn sont pris en charge par un
-    adaptateur 512 octets ; les supports 4Kn utilisent lecture-modification-écriture pour
-    les mises à jour partielles sans changer la disposition RSFS v1. Les supports en lecture
-    seule, les changements de support amovible, le vidage du cache d'écriture et les
-    erreurs d'E/S sont détectés et signalés. UEFI Block I/O maintient Boot Services actif
-    et n'est jamais appelé après `ExitBootServices()` ; l'ATA natif reste disponible sur
-    le chemin Bochs VBE qui les termine. Aucun pilote natif de contrôleur NVMe/AHCI/USB
-    n'est implémenté : la prise en charge se limite aux périphériques exposés par le
-    micrologiciel via UEFI Block I/O. L’entrée USB prend en charge les claviers et
-    souris HID boot exposés par le micrologiciel, avec un sondage synchrone de
-    `EFI_USB_IO_PROTOCOL` tant que Boot Services restent actifs. Cette voie est
-    expérimentale et dépend de l’implémentation USB et HID du micrologiciel.
+    via trois backends : UEFI Block I/O (NVMe, SATA/AHCI et stockage USB exposés par le
+    micrologiciel), ATA PIO legacy du maître primaire (LBA28 multisecteur
+    `REP INSW/OUTSW`, pour QEMU/IDE et les chemins qui quittent Boot Services) et un
+    repli natif PCIe NVMe par sondage (`src/nvme.rs`) pour les contrôleurs que le
+    micrologiciel n'expose pas comme Block I/O utilisable. Les périphériques à blocs
+    logiques de 512 octets, 2Kn et 4Kn sont pris en charge par un adaptateur 512 octets ;
+    les supports 4Kn utilisent lecture-modification-écriture pour les mises à jour
+    partielles sans changer la disposition RSFS v1. Les supports en lecture seule, les
+    changements de support amovible, le vidage du cache d'écriture et les erreurs d'E/S
+    sont détectés et signalés. UEFI Block I/O maintient Boot Services actif et n'est jamais
+    appelé après `ExitBootServices()` ; l'ATA natif et le repli natif NVMe restent
+    disponibles sur les chemins qui les terminent. Le pilote NVMe natif couvre un espace
+    de noms actif et une file d'E/S par sondage par contrôleur, une taille de page de
+    contrôleur de 4 Kio, une fenêtre DMA de 8 Kio, et ne prend pas en charge MSI/MSI-X,
+    le mappage IOMMU ni la récupération après retrait à chaud/réinitialisation ; les
+    contrôleurs ajoutés à chaud sont détectés par `storage rescan` si le pont amont
+    dispose d'une fenêtre mémoire libre. Les contrôleurs déjà utilisables via Block I/O
+    du micrologiciel sont laissés au micrologiciel. Aucun pilote natif de contrôleur
+    AHCI/SCSI/USB n'est implémenté : ces
+    périphériques dépendent donc toujours d'UEFI Block I/O du micrologiciel. À titre
+    d'outil de test, compilez avec `./build.sh --features force-native-nvme` pour
+    exercer le repli natif. L’entrée USB prend en charge les claviers et souris HID boot
+    exposés par le micrologiciel, avec un sondage synchrone de `EFI_USB_IO_PROTOCOL` tant
+    que Boot Services restent actifs. Cette voie est expérimentale et dépend de
+    l’implémentation USB et HID du micrologiciel.
   - Met en cache en mémoire la table des entrées de répertoire (32 Kio) et la FAT, donc les
     recherches `ls`/`stat`/`cat` ne touchent pas le disque ; la lecture/écriture/copie de
     fichiers transfère les blocs contigus par lots multisecteurs. Le formatage/montage/
@@ -315,7 +325,12 @@ UEFI (OVMF / real firmware) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/m
 ```
 
 Tests de stockage (matrice QEMU/OVMF) : `python3 scripts/test_storage.py [TEST ...]`
-— `python3 scripts/test_storage.py --list` affiche la liste des cas.
+— `python3 scripts/test_storage.py --list` affiche la liste des cas. Les cas
+`native_nvme_512`, `native_nvme_4kn` et `native_nvme_hotplug` compilent un EFI
+debug séparé avec `--features force-native-nvme` (ou utilisent
+`RUSTOS_NATIVE_NVME_EFI`) et vérifient le repli natif après
+`ExitBootServices()`, y compris la détection de branchement à chaud via
+`storage rescan`.
 
 ### Paquet VMware / ISO de démarrage UEFI
 
@@ -334,8 +349,9 @@ Tests de stockage (matrice QEMU/OVMF) : `python3 scripts/test_storage.py [TEST .
   Le micrologiciel VMware peut aussi exposer des disques SATA, NVMe ou SCSI via UEFI Block
   I/O selon le contrôleur virtuel et la version du micrologiciel, mais ce chemin dépend du
   micrologiciel et n’est pas vérifié pour ce paquet ; si aucun disque n’est détecté, vérifiez
-  `disk`/`storage` et attachez-le à `ide0:0`. Les pilotes natifs NVMe/AHCI/SCSI ne sont pas
-  implémentés.
+  `disk`/`storage` et attachez-le à `ide0:0`. Un repli natif NVMe existe pour les
+  contrôleurs non exposés par le micrologiciel, mais le NVMe VMware reste non vérifié et
+  les pilotes natifs AHCI/SCSI ne sont pas implémentés.
 - `scripts/mkefiiso.py` construit une image de démarrage El Torito FAT16 de 4 Mio contenant
   `EFI/BOOT/BOOTX64.EFI` et crée l'ISO via le `mkisofs` fourni par VMware (ou le
   `mkisofs`/`genisoimage`/`xorriso` du système), puis corrige l'ID de plateforme El Torito
@@ -497,7 +513,8 @@ src/vmmouse.rs        # QEMU vmmouse absolute coordinate pointer driver (sysv64 
 src/rtc.rs            # CMOS RTC read/set (UIP check + consecutive snapshot validation, BCD/12/24h)
 src/vbe.rs            # Bochs VBE DISPI arbitrary resolution runtime switching (VRAM/alignment checks, restore on failure)
 src/cpu.rs            # CPUID probe (vendor/brand/features/hypervisor)
-src/block.rs          # 512-byte block layer: UEFI Block I/O + ATA PIO backends, 4Kn RMW adapter, diagnostics
+src/block.rs          # 512-byte block layer: UEFI Block I/O + ATA PIO + native NVMe backends, 4Kn RMW adapter, diagnostics
+src/nvme.rs           # native PCIe NVMe fallback (polling admin/I/O queues, identify, read/write/flush)
 src/ata.rs            # legacy primary-master ATA PIO backend (LBA28 multi-sector PIO, cache flush)
 src/rsfs.rs           # RSFS filesystem (GPT discovery/read-only probe/format/mount, FAT/directory cache, paths/folders, permissions/owner/group metadata, batch I/O, read/write/delete/df/fsck)
 src/config.rs         # per-user /config/<user> settings (res/scale/wallpaper/aliases/history/clipboard, 0700/0600, reload after su)
@@ -513,7 +530,7 @@ src/coreutils/extra.rs # arch, chmod/chown/chgrp/chcon, install, kill, link/ln, 
 src/coreutils/more.rs  # csplit, fmt, pr, ptx, tsort
 src/allocator.rs      # 2 MiB static heap
 scripts/mkimg.py      # GPT + FAT32 ESP + explicit blank RSFS partition image generator (no external tools needed)
-scripts/test_storage.py # QEMU/OVMF storage test matrix (ATA/NVMe/AHCI/USB, 512B/4Kn, errors, Boot Services)
+scripts/test_storage.py # QEMU/OVMF storage test matrix (ATA/UEFI NVMe/AHCI/USB, native NVMe, 512B/4Kn, errors, Boot Services)
 scripts/mkvmware.sh   # generate VMware VMDK + VMX + boot ISO bundle
 scripts/mkefiiso.py   # FAT16 El Torito EFI boot ISO generator (patches platform ID)
 build.sh / run.sh / run-gui.sh

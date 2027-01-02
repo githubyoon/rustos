@@ -6,12 +6,15 @@
 //! read-modify-write adapter here, so the RSFS v1 on-disk layout stays
 //! unchanged.
 //!
-//! Two backends are supported:
+//! Three backends are supported:
 //!
 //! * **UEFI Block I/O** — firmware-managed NVMe, SATA/AHCI, USB mass storage
 //!   and similar devices.  Boot Services must stay alive for this backend.
 //! * **ATA PIO** — the legacy QEMU/IDE primary-master driver in `ata.rs`, kept
 //!   as a fallback that works after `ExitBootServices()`.
+//! * **Native NVMe** — a polling PCIe NVMe fallback in `nvme.rs` for
+//!   controllers the firmware does not expose as usable Block I/O; it also
+//!   works after `ExitBootServices()`.
 //!
 //! This module also keeps a read-only diagnostic record for every detected
 //! device, including skipped ones and the reason they were skipped.
@@ -34,6 +37,7 @@ use uefi::proto::media::block::BlockIO;
 use uefi::{Handle, Identify, Status};
 
 use crate::ata;
+use crate::nvme;
 
 pub const SECTOR_SIZE: usize = 512;
 
@@ -59,6 +63,7 @@ static BOOT_SERVICES_ALIVE: AtomicBool = AtomicBool::new(true);
 pub enum Backend {
     AtaPio,
     UefiBlockIo,
+    NativeNvme,
 }
 
 impl Backend {
@@ -66,6 +71,7 @@ impl Backend {
         match self {
             Backend::AtaPio => "ATA PIO",
             Backend::UefiBlockIo => "UEFI BlockIo",
+            Backend::NativeNvme => "Native NVMe",
         }
     }
 }
@@ -132,6 +138,13 @@ pub struct Device {
     /// True for a firmware Block I/O handle describing the legacy primary
     /// master ATA channel (the same disk `ata.rs` drives through 0x1F0).
     ata_primary_master: bool,
+    /// Native NVMe controller index and namespace id when this is a native
+    /// NVMe device.
+    nvme_controller: Option<usize>,
+    nvme_namespace: u32,
+    /// PCI (device, function) for a firmware NVMe Block I/O handle, used to
+    /// avoid resetting a controller the firmware is already managing.
+    firmware_nvme_pci: Option<(u8, u8)>,
 }
 
 impl Device {
@@ -226,6 +239,32 @@ fn is_ata_primary_master(dp: &DevicePath) -> bool {
     false
 }
 
+/// Locate the PCI controller behind an NVMe namespace device path.  The UEFI
+/// device path PCI node payload is `[function, device]`; device paths do not
+/// carry the PCI bus number, so callers match on `(device, function)` and
+/// conservatively skip a firmware-managed controller.
+fn path_nvme_pci(dp: &DevicePath) -> Option<(u8, u8)> {
+    let mut is_nvme = false;
+    let mut pci = None;
+    for node in dp.node_iter() {
+        if node.device_type() == DeviceType::MESSAGING
+            && (node.sub_type() == DeviceSubType::MESSAGING_NVME_NAMESPACE
+                || node.sub_type() == DeviceSubType::MESSAGING_NVME_OF_NAMESPACE)
+        {
+            is_nvme = true;
+        }
+        if node.device_type() == DeviceType::HARDWARE
+            && node.sub_type() == DeviceSubType::HARDWARE_PCI
+        {
+            let data = node.data();
+            if data.len() >= 2 {
+                pci = Some((data[1], data[0]));
+            }
+        }
+    }
+    if is_nvme { pci } else { None }
+}
+
 fn describe_bus(dp: Option<&DevicePath>) -> String {
     let Some(dp) = dp else {
         return String::from("UEFI BlockIo");
@@ -313,6 +352,7 @@ fn probe_boot_identity() -> (Option<Handle>, Vec<u8>) {
 struct UefiCandidate {
     handle: Handle,
     media_id: u32,
+    firmware_nvme_pci: Option<(u8, u8)>,
     block_size: u32,
     capacity_blocks: u64,
     read_only: bool,
@@ -375,6 +415,7 @@ fn enumerate_uefi() -> Vec<Device> {
             .ok();
             let dp_ref = dp.as_deref();
             let bus = describe_bus(dp_ref);
+            let firmware_nvme_pci = dp_ref.and_then(path_nvme_pci);
             let path_match = dp_ref
                 .map(|p| keys_match(&loaded_key, &path_prefix_key(p)))
                 .unwrap_or(false);
@@ -385,6 +426,7 @@ fn enumerate_uefi() -> Vec<Device> {
             out.push(UefiCandidate {
                 handle,
                 media_id,
+                firmware_nvme_pci,
                 block_size,
                 capacity_blocks,
                 read_only,
@@ -448,6 +490,9 @@ fn enumerate_uefi() -> Vec<Device> {
             io_align: c.io_align,
             media_invalid: false,
             ata_primary_master: c.ata_primary_master,
+            nvme_controller: None,
+            nvme_namespace: 0,
+            firmware_nvme_pci: c.firmware_nvme_pci,
         });
     }
     devices
@@ -496,14 +541,48 @@ fn enumerate_ata(start_index: usize) -> Device {
         io_align: 1,
         media_invalid: false,
         ata_primary_master: false,
+        nvme_controller: None,
+        nvme_namespace: 0,
+        firmware_nvme_pci: None,
     }
 }
 
-/// Enumerate firmware Block I/O devices and the legacy ATA PIO fallback.
-/// Must be called while Boot Services are still active (or later for a
-/// native-only rescan after boot services have been exited).
+/// Enumerate firmware Block I/O devices, legacy ATA PIO, and native NVMe
+/// controllers.  Firmware Block I/O is only queried while Boot Services are
+/// active; ATA PIO and native NVMe also work after `ExitBootServices()`.
 pub fn init() {
     let mut devices = enumerate_uefi();
+
+    // Do not reset NVMe controllers the firmware already exposes as usable
+    // Block I/O devices.  `force-native-nvme` is a test aid that disables the
+    // firmware NVMe handles so the native fallback can be verified in QEMU.
+    let force_native_nvme = cfg!(feature = "force-native-nvme");
+    if force_native_nvme {
+        for d in devices.iter_mut() {
+            if d.backend == Backend::UefiBlockIo && d.usable && d.bus == "NVMe" {
+                d.usable = false;
+                d.skip_reason = Some(String::from(
+                    "firmware NVMe skipped by force-native-nvme test feature",
+                ));
+            }
+        }
+    }
+    let mut firmware_nvme_pci = Vec::new();
+    let mut skip_native_nvme = false;
+    if !force_native_nvme {
+        for d in devices.iter() {
+            if d.backend == Backend::UefiBlockIo && d.usable && d.bus == "NVMe" {
+                if let Some(pci) = d.firmware_nvme_pci {
+                    firmware_nvme_pci.push(pci);
+                } else {
+                    // Device path did not describe the PCI function; avoid
+                    // touching any controller that firmware might own.
+                    skip_native_nvme = true;
+                }
+            }
+        }
+    }
+
     let mut ata = enumerate_ata(devices.len());
     if ata.usable {
         // On QEMU and legacy IDE systems the firmware also exposes the
@@ -529,6 +608,44 @@ pub fn init() {
         }
     }
     devices.push(ata);
+
+    // Probe native NVMe last.  It needs no UEFI Block I/O protocol after this
+    // point, so usable native devices do not force Boot Services to stay alive.
+    if !skip_native_nvme {
+        for info in nvme::probe(&firmware_nvme_pci) {
+            let index = devices.len();
+            let (bus, dev, func) = info.pci;
+            let model = if info.usable {
+                alloc::format!("{} (ns {})", info.model, info.namespace_id)
+            } else {
+                info.model.clone()
+            };
+            devices.push(Device {
+                index,
+                backend: Backend::NativeNvme,
+                bus: alloc::format!("PCI NVMe {:02x}:{:02x}.{}", bus, dev, func),
+                model,
+                block_size: info.block_size,
+                capacity_blocks: info.capacity_blocks,
+                read_only: false,
+                removable: false,
+                write_caching: true,
+                boot_device: false,
+                usable: info.usable,
+                skip_reason: info.skip_reason,
+                note: String::new(),
+                handle: None,
+                media_id: 0,
+                io_align: 1,
+                media_invalid: false,
+                ata_primary_master: false,
+                nvme_controller: info.controller,
+                nvme_namespace: info.namespace_id,
+                firmware_nvme_pci: None,
+            });
+        }
+    }
+
     let mut st = STATE.lock();
     st.devices = devices;
     st.selected = None;
@@ -680,6 +797,7 @@ fn read_on(dev: &Device, lba: u64, buf: &mut [u8]) -> Result<(), BlockError> {
             }
         }
         Backend::UefiBlockIo => uefi_read_512(dev, lba, buf),
+        Backend::NativeNvme => native_read_512(dev, lba, buf),
     }
 }
 
@@ -706,6 +824,7 @@ fn write_on(dev: &Device, lba: u64, buf: &[u8]) -> Result<(), BlockError> {
             }
         }
         Backend::UefiBlockIo => uefi_write_512(dev, lba, buf),
+        Backend::NativeNvme => native_write_512(dev, lba, buf),
     }
 }
 
@@ -753,7 +872,121 @@ pub fn flush() -> Result<(), BlockError> {
             }
         }
         Backend::UefiBlockIo => uefi_flush(&dev),
+        Backend::NativeNvme => native_flush(&dev),
     }
+}
+
+fn map_nvme_error(err: nvme::NvmeError) -> BlockError {
+    match err {
+        nvme::NvmeError::OutOfBounds => BlockError::OutOfBounds,
+        nvme::NvmeError::InvalidRequest => BlockError::InvalidRequest,
+        nvme::NvmeError::UnsupportedBlockSize => BlockError::UnsupportedBlockSize,
+        nvme::NvmeError::Unsupported => BlockError::Unsupported,
+        nvme::NvmeError::NoController => BlockError::NoDevice,
+        nvme::NvmeError::InvalidBar => BlockError::Unsupported,
+        _ => BlockError::Io,
+    }
+}
+
+const NATIVE_XFER_BYTES: usize = 64 * 1024;
+
+fn native_nvme_id(dev: &Device) -> Result<(usize, u32), BlockError> {
+    let controller = dev.nvme_controller.ok_or(BlockError::NoDevice)?;
+    Ok((controller, dev.nvme_namespace))
+}
+
+fn native_read_512(dev: &Device, lba512: u64, buf: &mut [u8]) -> Result<(), BlockError> {
+    let (controller, namespace) = native_nvme_id(dev)?;
+    if buf.is_empty() {
+        return Ok(());
+    }
+    let bs = dev.block_size as usize;
+    let byte_start = lba512
+        .checked_mul(SECTOR_SIZE as u64)
+        .ok_or(BlockError::OutOfBounds)?;
+    let mut native = byte_start / bs as u64;
+    let mut offset = (byte_start % bs as u64) as usize;
+    let mut remaining = buf.len();
+    let mut buf_off = 0usize;
+    let max_blocks = (NATIVE_XFER_BYTES / bs).max(1);
+    while remaining > 0 {
+        let need_blocks = ((offset + remaining) + bs - 1) / bs;
+        let blocks = need_blocks.min(max_blocks).max(1);
+        let chunk_len = blocks * bs;
+        let available = chunk_len - offset;
+        let take = remaining.min(available);
+        if take == 0 {
+            return Err(BlockError::InvalidRequest);
+        }
+        if offset == 0 && take == chunk_len {
+            nvme::read(
+                controller,
+                namespace,
+                native,
+                &mut buf[buf_off..buf_off + take],
+            )
+            .map_err(map_nvme_error)?;
+        } else {
+            let mut chunk = vec![0u8; chunk_len];
+            nvme::read(controller, namespace, native, &mut chunk).map_err(map_nvme_error)?;
+            buf[buf_off..buf_off + take].copy_from_slice(&chunk[offset..offset + take]);
+        }
+        remaining -= take;
+        buf_off += take;
+        native += blocks as u64;
+        offset = 0;
+    }
+    Ok(())
+}
+
+fn native_write_512(dev: &Device, lba512: u64, buf: &[u8]) -> Result<(), BlockError> {
+    let (controller, namespace) = native_nvme_id(dev)?;
+    if buf.is_empty() {
+        return Ok(());
+    }
+    let bs = dev.block_size as usize;
+    let byte_start = lba512
+        .checked_mul(SECTOR_SIZE as u64)
+        .ok_or(BlockError::OutOfBounds)?;
+    let mut native = byte_start / bs as u64;
+    let mut offset = (byte_start % bs as u64) as usize;
+    let mut remaining = buf.len();
+    let mut buf_off = 0usize;
+    let max_blocks = (NATIVE_XFER_BYTES / bs).max(1);
+    while remaining > 0 {
+        let need_blocks = ((offset + remaining) + bs - 1) / bs;
+        let blocks = need_blocks.min(max_blocks).max(1);
+        let chunk_len = blocks * bs;
+        let available = chunk_len - offset;
+        let take = remaining.min(available);
+        if take == 0 {
+            return Err(BlockError::InvalidRequest);
+        }
+        if offset == 0 && take == chunk_len {
+            nvme::write(
+                controller,
+                namespace,
+                native,
+                &buf[buf_off..buf_off + take],
+            )
+            .map_err(map_nvme_error)?;
+        } else {
+            let mut chunk = vec![0u8; chunk_len];
+            nvme::read(controller, namespace, native, &mut chunk).map_err(map_nvme_error)?;
+            chunk[offset..offset + take].copy_from_slice(&buf[buf_off..buf_off + take]);
+            nvme::write(controller, namespace, native, &chunk).map_err(map_nvme_error)?;
+        }
+        remaining -= take;
+        buf_off += take;
+        native += blocks as u64;
+        offset = 0;
+    }
+    Ok(())
+}
+
+fn native_flush(dev: &Device) -> Result<(), BlockError> {
+    let (controller, namespace) = native_nvme_id(dev)?;
+    nvme::flush(controller, namespace).map_err(map_nvme_error)
 }
 
 fn uefi_open(dev: &Device) -> Result<boot::ScopedProtocol<BlockIO>, BlockError> {

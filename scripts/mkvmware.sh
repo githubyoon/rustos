@@ -9,8 +9,10 @@
 # because that path works with the kernel's legacy ATA PIO backend without
 # relying on firmware Block I/O or keeping Boot Services alive.  Firmware-
 # exposed SATA/NVMe/USB/SCSI disks may work through UEFI Block I/O depending on
-# the virtual controller and firmware, but native NVMe/AHCI/SCSI drivers are
-# not implemented; use `disk`/`storage` to check detection.
+# the virtual controller and firmware.  A native NVMe polling fallback handles
+# controllers firmware does not expose as usable Block I/O (VMware NVMe remains
+# unverified), while native AHCI/SCSI drivers are not implemented; use
+# `disk`/`storage` to check detection.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

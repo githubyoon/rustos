@@ -122,18 +122,26 @@ UEFI (OVMF/실제 펌웨어) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/
     `chmod`할 수 있고 소유권 변경은 root만 가능합니다. `ls -l`과 `stat`은 저장된 권한과
     ID를 표시합니다. `format`/`mkfs`는 root만 실행할 수 있습니다.
   - 스토리지 계층: `src/block.rs`가 RSFS에 512바이트 논리 섹터를 제공하며, 백엔드는
-    UEFI Block I/O(펌웨어가 노출하는 NVMe, SATA/AHCI, USB 대용량 저장장치)와 레거시
+    UEFI Block I/O(펌웨어가 노출하는 NVMe, SATA/AHCI, USB 대용량 저장장치), 레거시
     primary-master ATA PIO(LBA28 멀티섹터 `REP INSW/OUTSW`, QEMU/IDE 및 Boot Services를
-    종료하는 경로용)입니다. 512바이트/2Kn/4Kn 논리 블록 장치를 512바이트 어댑터로
-    지원하며, 4Kn 미디어의 부분 블록 갱신은 읽기-수정-쓰기를 사용하고 RSFS v1 온디스크
-    레이아웃은 그대로 유지합니다. 읽기 전용 미디어, 이동식 미디어 교체, 쓰기 캐시
-    플러시, I/O 오류를 감지해 보고합니다. UEFI Block I/O는 Boot Services를 유지하며
-    `ExitBootServices()` 이후에는 절대 호출하지 않습니다. 네이티브 ATA는 Boot Services를
-    종료하는 Bochs VBE 경로에서 계속 사용할 수 있습니다. 네이티브 NVMe/AHCI/USB 컨트롤러
-    드라이버는 구현되지 않았으므로 저장장치 지원은 펌웨어가 UEFI Block I/O로 노출하는
-    장치로 제한됩니다. USB 입력은 Boot Services가 활성화된 동안 펌웨어가 노출한 HID 부트
-    키보드와 마우스를 `EFI_USB_IO_PROTOCOL` 동기 폴링으로 지원합니다. 이 경로는 실험적이며
-    USB 컨트롤러와 HID 프로토콜의 펌웨어 구현에 따라 동작이 달라질 수 있습니다.
+    종료하는 경로용), 그리고 펌웨어가 사용 가능한 Block I/O로 노출하지 않는 컨트롤러를
+    위한 폴링 방식 네이티브 PCIe NVMe 폴백(`src/nvme.rs`)의 세 가지입니다. 512바이트/
+    2Kn/4Kn 논리 블록 장치를 512바이트 어댑터로 지원하며, 4Kn 미디어의 부분 블록 갱신은
+    읽기-수정-쓰기를 사용하고 RSFS v1 온디스크 레이아웃은 그대로 유지합니다. 읽기 전용
+    미디어, 이동식 미디어 교체, 쓰기 캐시 플러시, I/O 오류를 감지해 보고합니다. UEFI
+    Block I/O는 Boot Services를 유지하며 `ExitBootServices()` 이후에는 절대 호출하지
+    않습니다. 네이티브 ATA와 네이티브 NVMe 폴백은 Boot Services를 종료하는 경로에서도
+    계속 사용할 수 있습니다. 네이티브 NVMe 드라이버는 컨트롤러당 활성 네임스페이스
+    하나와 폴링 I/O 큐 하나, 4 KiB 컨트롤러 페이지 크기, 8 KiB DMA 전송 창을 지원하며
+    MSI/MSI-X, IOMMU 매핑, 핫 제거/리셋 복구는 지원하지 않습니다. 런타임에 추가된
+    컨트롤러는 상위 브리지에 여유 메모리 창이 있으면 `storage rescan`으로 인식합니다.
+    펌웨어 Block I/O로 이미 사용할 수 있는 컨트롤러는 펌웨어에 맡깁니다. 네이티브
+    AHCI/SCSI/USB 컨트롤러 드라이버는
+    미구현이므로 해당 장치는 계속 펌웨어 UEFI Block I/O에 의존합니다. 테스트용으로
+    `./build.sh --features force-native-nvme`로 빌드해 네이티브 폴백을 실행할 수 있습니다.
+    USB 입력은 Boot Services가 활성화된 동안 펌웨어가 노출한 HID 부트 키보드와 마우스를
+    `EFI_USB_IO_PROTOCOL` 동기 폴링으로 지원합니다. 이 경로는 실험적이며 USB 컨트롤러와
+    HID 프로토콜의 펌웨어 구현에 따라 동작이 달라질 수 있습니다.
   - 디렉터리 엔트리 테이블(32 KiB)과 FAT를 메모리에 캐시해 `ls`/`stat`/`cat` 조회 시
     디스크를 읽지 않으며, 파일 읽기/쓰기/복사는 연속 블록을 멀티섹터 배치로 전송합니다.
     포맷/마운트/FAT 플러시도 연속 섹터를 묶어 처리하고, `df`는 사용 블록 수를
@@ -265,6 +273,10 @@ UEFI (OVMF/실제 펌웨어) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/
 
 스토리지 테스트(QEMU/OVMF 매트릭스): `python3 scripts/test_storage.py [TEST ...]`
 — `python3 scripts/test_storage.py --list`로 테스트 목록을 확인합니다.
+`native_nvme_512`, `native_nvme_4kn`, `native_nvme_hotplug` 케이스는
+`--features force-native-nvme`로 별도 debug EFI를 빌드하거나 `RUSTOS_NATIVE_NVME_EFI`를
+사용해 `ExitBootServices()` 이후의 네이티브 폴백과 `storage rescan` 핫플러그 인식을
+검증합니다.
 
 ### VMware 번들 / UEFI 부팅 ISO
 
@@ -283,8 +295,9 @@ UEFI (OVMF/실제 펌웨어) -> EFI/BOOT/BOOTX64.EFI (`#[entry] fn main` in src/
   VMDK를 `ide0:0`에 연결합니다. VMware 펌웨어는 가상 컨트롤러와 펌웨어 버전에
   따라 SATA, NVMe 또는 SCSI 디스크를 UEFI Block I/O로 노출할 수도 있지만, 이
   경로는 펌웨어 의존적이며 이 번들에서 검증되지 않았습니다. 디스크가 감지되지
-  않으면 `disk`/`storage`로 확인하고 `ide0:0`에 연결하십시오. 네이티브
-  NVMe/AHCI/SCSI 드라이버는 구현되지 않았습니다.
+  않으면 `disk`/`storage`로 확인하고 `ide0:0`에 연결하십시오. 펌웨어가 노출하지
+  않는 컨트롤러용 네이티브 NVMe 폴백이 있지만 VMware NVMe는 아직 검증되지 않았고
+  네이티브 AHCI/SCSI 드라이버는 구현되지 않았습니다.
 - `scripts/mkefiiso.py`는 `EFI/BOOT/BOOTX64.EFI`를 담은 4 MiB FAT16 El Torito
   부팅 이미지를 만들고, VMware 번들 `mkisofs`(없으면 시스템 `mkisofs`/`genisoimage`/
   `xorriso`)로 ISO를 만든 뒤 El Torito 플랫폼 ID를 EFI(`0xEF`)로 패치합니다.
@@ -437,7 +450,8 @@ src/vmmouse.rs        # QEMU vmmouse 절대 좌표 포인터 드라이버 (sysv6
 src/rtc.rs            # CMOS RTC 읽기/설정 (UIP 확인 + 연속 스냅샷 검증, BCD/12·24시간 대응)
 src/vbe.rs            # Bochs VBE DISPI 임의 해상도 런타임 전환 (VRAM/정렬 검증, 실패 시 복원)
 src/cpu.rs            # CPUID 프로브 (벤더/브랜드/기능/하이퍼바이저)
-src/block.rs          # 512바이트 블록 계층: UEFI Block I/O + ATA PIO 백엔드, 4Kn RMW 어댑터, 진단
+src/block.rs          # 512바이트 블록 계층: UEFI Block I/O + ATA PIO + 네이티브 NVMe 백엔드, 4Kn RMW 어댑터, 진단
+src/nvme.rs           # 네이티브 PCIe NVMe 폴백 (폴링 admin/I/O 큐, identify, 읽기/쓰기/플러시)
 src/ata.rs            # 레거시 primary-master ATA PIO 백엔드 (LBA28 멀티섹터 PIO, 캐시 플러시)
 src/rsfs.rs           # RSFS 파일 시스템 (GPT 탐색/읽기 전용 프로브/포맷/마운트, FAT/디렉터리 캐시, 경로/폴더, 권한/소유자/그룹 메타데이터, 배치 I/O, 읽기/쓰기/삭제/df/fsck)
 src/config.rs         # 사용자별 /config/<user> 설정 (res/scale/wallpaper/aliases/history/clipboard, 0700/0600, su 후 재적용)
@@ -453,7 +467,7 @@ src/coreutils/extra.rs # arch, chmod/chown/chgrp/chcon, install, kill, link/ln, 
 src/coreutils/more.rs  # csplit, fmt, pr, ptx, tsort
 src/allocator.rs      # 2 MiB 정적 힙
 scripts/mkimg.py      # GPT + FAT32 ESP + 명시적 빈 RSFS 파티션 이미지 생성기 (외부 도구 불필요)
-scripts/test_storage.py # QEMU/OVMF 스토리지 테스트 매트릭스 (ATA/NVMe/AHCI/USB, 512B/4Kn, 오류, Boot Services)
+scripts/test_storage.py # QEMU/OVMF 스토리지 테스트 매트릭스 (ATA/UEFI NVMe/AHCI/USB, 네이티브 NVMe, 512B/4Kn, 오류, Boot Services)
 scripts/mkvmware.sh   # VMware용 VMDK + VMX + 부팅 ISO 번들 생성
 scripts/mkefiiso.py   # FAT16 El Torito EFI 부팅 ISO 생성기 (플랫폼 ID 패치)
 build.sh / run.sh / run-gui.sh
